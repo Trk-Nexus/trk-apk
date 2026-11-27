@@ -33,12 +33,12 @@ npm run prepare:mobile     # mobile-web/ を作る
 ```
 
 - **初回だけ** Android プロジェクトを作る：`npm run cap:add:android`
-- 同期してビルド：`npm run cap:sync` → `npm run apk:debug`（要 JDK17 + Android SDK）
+- 同期してビルド：`npm run cap:sync` → `npm run apk:debug`（要 JDK21 + Android SDK）
 - 上流を追従：`git submodule update --remote` → 差分をコミット
 
 ## ビルド
 
-このリポジトリの実 APK は **GitHub Actions** でビルドします（JDK17・Android SDK は runner 同梱）。
+このリポジトリの実 APK は **GitHub Actions** でビルドします（JDK21・Android SDK は runner 同梱）。
 
 - push / PR → debug APK を artifact としてアップロード
 - タグ `v*` → `assembleRelease`（署名前）＋ `bundleRelease`（AAB）をビルドし GitHub Release に添付

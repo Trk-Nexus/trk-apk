@@ -21,7 +21,7 @@ trk/tools/prepare-mobile-web.mjs ──► trk/mobile-web/
                                         ▼
                               cap sync ─► android/（Capacitor プロジェクト）
                                         ▼
-                        GitHub Actions（JDK17・Android SDK） ─► APK / AAB
+                        GitHub Actions（JDK21・Android SDK） ─► APK / AAB
 ```
 
 - **上流は触らない**。APK固有のJS/Kotlinは `apk/`（オーバーレイ）と `android/` に持つ。
@@ -127,5 +127,5 @@ APK 固有の詰めを行う。
 ## 環境メモ
 
 - この作業環境（Arena サンドボックス）には **Java / Android SDK が無い**ため、Gradle ビルドは
-  **GitHub Actions**（ubuntu-latest・JDK17・Android SDK 同梱）で行う。npm・codeload・GitHub は利用可。
-- ローカルでビルドしたい場合は Android Studio + JDK17 で `npm run cap:open:android`。
+  **GitHub Actions**（ubuntu-latest・JDK21・Android SDK 同梱）で行う。npm・codeload・GitHub は利用可。
+- ローカルでビルドしたい場合は Android Studio + JDK21 で `npm run cap:open:android`。
