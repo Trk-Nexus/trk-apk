@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# trk-apk の CI ビルド。
+# - push / PR : debug APK を artifact に（ビルドが通ることの保証）
+# - タグ v*   : release APK（署名前）＋ AAB をビルドし GitHub Release に添付
+# 署名は M5 で keystore を secrets に登録してから有効化する（鍵の生成は人側）。
+name: build-apk
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # タグ時に Release を作るため
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout（submodule の上流 Web 資産も取得）
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Stage mobile-web（上流ステージング＋オーバーレイ）と cap sync
+        run: npm run cap:sync
+
+      - name: Build debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: trk-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Build release APK + AAB（署名前）
+        if: startsWith(github.ref, 'refs/tags/')
+        working-directory: android
+        run: ./gradlew assembleRelease bundleRelease --stacktrace
+
+      - name: Collect release outputs
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/*.apk dist/ 2>/dev/null || true
+          cp android/app/build/outputs/bundle/release/*.aab dist/ 2>/dev/null || true
+          ls -l dist
+
+      - name: Upload release artifacts
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@v4
+        with:
+          name: trk-release-artifacts
+          path: dist/
+          if-no-files-found: warn
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "trk! $GITHUB_REF_NAME" --generate-notes
+          fi

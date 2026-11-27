@@ -1,0 +1,54 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: GPL-3.0-or-later
+/**
+ * 上流（git submodule `trk/`）のステージングスクリプトを実行し、その結果を
+ * リポジトリ直下の `mobile-web/` へ複製する。
+ *
+ * ファイル一覧（どこをアプリに入れるか）は**上流の tools/prepare-mobile-web.mjs が正本**。
+ * このスクリプトは上流の出力を移すだけなので、上流がファイル一覧を変えても自動で追従する。
+ */
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const sub = path.join(root, "trk");
+const upstreamScript = path.join(sub, "tools", "prepare-mobile-web.mjs");
+
+if (!fs.existsSync(upstreamScript)) {
+  console.error("Submodule `trk/` is missing. Run: git submodule update --init");
+  process.exit(1);
+}
+
+/* 上流のステージング（出力は trk/mobile-web/。上流の .gitignore で管理外） */
+execFileSync(process.execPath, [upstreamScript], { stdio: "inherit" });
+
+/* ルートの mobile-web/ へミラー（capacitor.config.ts の webDir） */
+const source = path.join(sub, "mobile-web");
+const destination = path.join(root, "mobile-web");
+if (!fs.existsSync(source)) throw new Error("Upstream staging did not produce trk/mobile-web/");
+fs.rmSync(destination, { recursive: true, force: true });
+fs.cpSync(source, destination, { recursive: true });
+
+/* APK 専用オーバーレイ（apk/）を最優先で重ねる。上流のファイルを書き換えないため、
+   上流追従とAPK固有のブリッジを並存できる。 */
+const overlay = path.join(root, "apk");
+if (fs.existsSync(overlay)) {
+  let count = 0;
+  for (const entry of fs.readdirSync(overlay)) {
+    if (entry === "README.md") continue;
+    fs.cpSync(path.join(overlay, entry), path.join(destination, entry), { recursive: true });
+    count++;
+  }
+  if (count) console.log(`Overlay applied: ${count} top-level entries from apk/`);
+}
+
+console.log(`Prepared mobile-web/ (staged from trk@${currentSha(sub)})`);
+function currentSha(dir) {
+  try {
+    return execFileSync("git", ["-C", dir, "rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim();
+  } catch {
+    return "?";
+  }
+}

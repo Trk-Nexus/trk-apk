@@ -1,0 +1,29 @@
+{
+  "name": "trk-apk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "trk! (Trk-Nexus/trk) Android packaging — Capacitor wrapper that produces APK/AAB",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "submodule:init": "git submodule update --init --recursive",
+    "submodule:update": "git submodule update --remote --merge",
+    "prepare:mobile": "node tools/prepare-mobile-web.mjs",
+    "cap:add:android": "npm run prepare:mobile && cap add android",
+    "cap:sync": "npm run prepare:mobile && cap sync",
+    "cap:open:android": "cap open android",
+    "cap:run:android": "cap run android",
+    "cap:build:android": "npm run cap:sync && cap build android",
+    "apk:debug": "npm run cap:sync && cd android && ./gradlew assembleDebug",
+    "apk:release": "npm run cap:sync && cd android && ./gradlew assembleRelease",
+    "apk:bundle": "npm run cap:sync && cd android && ./gradlew bundleRelease"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.5.2",
+    "@capacitor/core": "8.5.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.5.2",
+    "typescript": "7.0.2"
+  }
+}

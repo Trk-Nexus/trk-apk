@@ -1,0 +1,21 @@
+# 生成物：上流のステージング結果（tools/prepare-mobile-web.mjs の出力）
+mobile-web/
+
+# ローカルの npm 依存
+node_modules/
+
+# Android ビルド成果物（android/ プロジェクト自体は Git 管理する）
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/assets/public/
+android/local.properties
+android/.idea/
+*.iml
+.cxx/
+
+# OS・エディタ
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
