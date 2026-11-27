@@ -44,7 +44,8 @@ trk/tools/prepare-mobile-web.mjs ──► trk/mobile-web/
 
 - [x] `npx cap add android` で `android/` を生成・Git 管理
 - [x] `.github/workflows/build-apk.yml`：push/PR で `assembleDebug` → artifact 配布
-- [x] タグ（`v*`）で `assembleRelease`（unsigned）＋ `bundleRelease` もビルドし GitHub Release に載せる
+      （2026-11-27 初回グリーン：run `46050221756`・2m42s。JDK は **21** が必須＝Cap 8 の要件）
+- [ ] タグ（`v*`）で `assembleRelease`（unsigned）＋ `bundleRelease` もビルドし GitHub Release に載せる（ワークフロー実装済み・初回タグ発行時に検証）
 - [ ] アプリアイコン・表示名・バージョン（`versionName` 0.1.0／`versionCode` 1）を確認
 - [ ] 実機/エミュレータで起動確認（docs/android.md のチェックリスト）
 

@@ -64,14 +64,14 @@ jobs:
 
       - name: Upload Gradle log (on failure)
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gradle-debug-log
           path: gradle-debug.log
           if-no-files-found: ignore
 
       - name: Upload debug APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: trk-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
@@ -92,7 +92,7 @@ jobs:
 
       - name: Upload release artifacts
         if: startsWith(github.ref, 'refs/tags/')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: trk-release-artifacts
           path: dist/
