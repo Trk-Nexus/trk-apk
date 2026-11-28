@@ -32,6 +32,7 @@
   const K_VISITS = "trk_apk_browse_visits";   /* フォルダーを開いた回数（自動お気に入りの判定） */
   const K_HINT = "trk_apk_browse_hint_swipe"; /* スワイプ削除の案内を出したか */
   const K_FAV_OFF = "trk_apk_browse_fav_off"; /* 自分で外した場所（勝手に自動で戻さない） */
+  const K_CACHE = "trk_apk_browse_cache";     /* 下の階層検索の結果（2 回目を速くする） */
 
   const readLS = (k, dflt) => { try { const v = localStorage.getItem(k); return v == null ? dflt : v; } catch (_) { return dflt; } };
   const writeLS = (k, v) => { try { localStorage.setItem(k, String(v)); } catch (_) { /* noop */ } };
@@ -440,6 +441,7 @@
     deep: readLS(K_DEEP, "0") === "1",       /* 「下の階層まで」検索が既定か */
     deepQuery: "", deepBusy: false, deepFiles: [],      /* 下の階層まで検索した結果 */
     deepScanned: 0, deepTotal: 0, deepDir: "",          /* 進捗（探索したフォルダー数） */
+    deepCached: 0,                                      /* うち、覚えていた分（速く出せた数） */
     historyOpen: false,
     home: false,          /* ホーム（お気に入り＋最近の場所）を出しているか */
     cameHome: false,      /* ホームのカードから入った（← でホームへ戻る） */
@@ -732,6 +734,92 @@
   const DEEP_MAX_FILES = 3000;
   const DEEP_MAX_DIRS = 400;
 
+  /* ---------------- 下の階層検索のキャッシュ ----------------
+     同じフォルダーをもう一度「下も探す」すると、毎回 400 フォルダーを舐め直していた。
+     探索した一覧（フォルダー → 中身の名前）を覚えておき、次のときはネイティブを呼ばずに
+     同じ答えを出す。古くならないよう、次のどれかで捨てる／確かめ直す：
+       ・一定時間（CACHE_TTL）を過ぎたら使わない
+       ・フォルダーの更新日時（listDir の dirs[].modified）が変わっていたら、その枝だけ捨てる
+       ・「新しく作られたフォルダー」を見落とさないよう、一定時間ごとに一度は舐め直す
+     保存は APK 専用の localStorage（上流の設定には触れない）。容量を食いすぎないよう
+     フォルダー数と件数に上限を置き、超えたら古いものから捨てる。 */
+  const CACHE_TTL = 10 * 60 * 1000;      /* 10 分 */
+  const CACHE_MAX_DIRS = 600;            /* 覚えておくフォルダー数 */
+  const CACHE_MAX_CHARS = 900 * 1024;    /* JSON のおおよその上限（localStorage を圧迫しない） */
+  const cache = { at: 0, root: "", dirs: {} };   /* dirs[path] = { at, files: [name...], subdirs: [{path,name,modified}] } */
+  let cacheDirty = false;
+
+  function loadCache() {
+    try {
+      const obj = JSON.parse(readLS(K_CACHE, "{}"));
+      if (obj && typeof obj === "object" && obj.dirs && typeof obj.dirs === "object") {
+        cache.at = Number(obj.at) || 0;
+        cache.root = String(obj.root || "");
+        cache.dirs = obj.dirs;
+      }
+    } catch (_) { /* 壊れていたら捨てる */ }
+    return cache;
+  }
+
+  function saveCache() {
+    if (!cacheDirty) return;
+    try {
+      const keys = Object.keys(cache.dirs);
+      /* 古い（使っていない）ものから落として上限に収める */
+      if (keys.length > CACHE_MAX_DIRS) {
+        keys.sort((a, b) => (cache.dirs[a].at || 0) - (cache.dirs[b].at || 0));
+        for (const k of keys.slice(0, keys.length - CACHE_MAX_DIRS)) delete cache.dirs[k];
+      }
+      let text = JSON.stringify(cache);
+      while (text.length > CACHE_MAX_CHARS) {
+        const ks = Object.keys(cache.dirs).sort((a, b) => (cache.dirs[a].at || 0) - (cache.dirs[b].at || 0));
+        if (!ks.length) break;
+        /* 一度に 1 割ずつ捨てる（何度も JSON 化しない） */
+        for (const k of ks.slice(0, Math.max(1, Math.ceil(ks.length / 10)))) delete cache.dirs[k];
+        text = JSON.stringify(cache);
+      }
+      writeLS(K_CACHE, text);
+      cacheDirty = false;
+    } catch (_) { /* 入らなければ諦める（検索は動く） */ }
+  }
+
+  const cacheFresh = () => !!cache.at && (Date.now() - cache.at) < CACHE_TTL;
+
+  /**
+   * フォルダーを開いたとき（＝いまの中身が確かなとき）に、覚えている内容と突き合わせる。
+   * 増えた・減った・更新日時が変わった枝だけ捨てる（全部捨てない）。
+   * これをしないと「増やしたはずのフォルダーが出てこない」＝キャッシュが嘘をつく。
+   */
+  function revalidateCache(path, res) {
+    if (!path || !cache.dirs[path]) return false;
+    const rec = cache.dirs[path];
+    const now = (res.dirs || []).map(d => `${d.name}:${d.modified || 0}`).sort().join("|");
+    const old = (rec.subdirs || []).map(d => `${d.name}:${d.modified || 0}`).sort().join("|");
+    const nowFiles = (res.files || []).length;
+    const oldFiles = (rec.files || []).length;
+    if (now === old && nowFiles === oldFiles) return false;
+    /* 中身が変わった：この階層は捨てる。下の階層も、消えた／変わった枝だけ捨てる。 */
+    delete cache.dirs[path];
+    const fresh = new Map((res.dirs || []).map(d => [d.path, d.modified || 0]));
+    for (const k of Object.keys(cache.dirs)) {
+      if (!k.startsWith(path.replace(/\/+$/, "") + "/")) continue;
+      if (!fresh.has(k)) { delete cache.dirs[k]; continue; }
+    }
+    for (const [p2, mod] of fresh) {
+      const c = cache.dirs[p2];
+      if (c && c.modified != null && Number(c.modified) !== Number(mod)) delete cache.dirs[p2];
+    }
+    cacheDirty = true;
+    saveCache();
+    return true;
+  }
+
+  function clearSearchCache() {
+    cache.at = 0; cache.root = ""; cache.dirs = {};
+    cacheDirty = false;
+    try { localStorage.removeItem(K_CACHE); } catch (_) { /* noop */ }
+  }
+
   async function runSearch(query, opts) {
     const word = String(query || "").trim();
     if (!word) { state.query = ""; showHistory(true); render(); return; }
@@ -756,36 +844,84 @@
     state.deepToken = token;
     state.deepBusy = true; state.deepFiles = []; state.deepQuery = word;
     state.deepScanned = 0; state.deepTotal = 0; state.deepDir = "";
+    state.deepCached = 0;
     render();
     const lower = word.toLowerCase();
     const found = [];
     let dirs = 0;
+    let fromCache = 0;
+
+    /* キャッシュから 1 フォルダー分を引き当てる。更新日時が変わっていたら「古い」と判断する。 */
+    const cachedListing = path => {
+      if (!cacheFresh()) return null;
+      const rec = cache.dirs[path];
+      if (!rec || !Array.isArray(rec.files)) return null;
+      return rec;
+    };
+
+    /* 結果の行に必要な情報（uri・大きさ・日時）は名前だけでは足りない。
+       キャッシュには「名前・大きさ・更新日時」を残し、当たったときはネイティブを呼ばずに組み立てる。 */
+    const rebuildFile = (entry, dir) => ({
+      kind: "file",
+      name: entry.name,
+      uri: entry.uri || `${dir}/${entry.name}`,
+      size: entry.size || 0,
+      modified: entry.modified || 0,
+      mime: entry.mime || "",
+      dir
+    });
+
+    const remember = (path, res) => {
+      const rec = cache.dirs[path] || {};
+      rec.at = Date.now();
+      rec.modified = Number(res.modified) || 0;
+      rec.files = (res.files || []).slice(0, 2000).map(f => ({ name: f.name, uri: f.uri, size: f.size, modified: f.modified, mime: f.mime }));
+      rec.subdirs = (res.dirs || []).slice(0, 2000).map(d => ({ path: d.path, name: d.name, modified: d.modified || 0, count: d.count }));
+      cache.dirs[path] = rec;
+      cacheDirty = true;
+    };
+
     const walk = async path => {
       if (token !== state.deepToken) return;                    /* 新しい検索が始まった */
       if (dirs >= DEEP_MAX_DIRS || found.length >= DEEP_MAX_FILES) return;
-      let res;
-      try { res = await callListDir(lib, path); } catch (_) { return; }
+      const hit = cachedListing(path);
+      let listing = null;
+      if (hit) {
+        listing = { files: hit.files || [], dirs: hit.subdirs || [] };
+        fromCache++;
+        state.deepCached = fromCache;
+        state.deepScanned = dirs;
+      } else {
+        let res;
+        try { res = await callListDir(lib, path); } catch (_) { return; }
+        remember(path, res);
+        listing = { files: res.files || [], dirs: res.dirs || [] };
+      }
       dirs++;
       state.deepScanned = dirs; state.deepDir = path;
-      for (const f of (res.files || [])) {
+      for (const f of listing.files) {
         if (!String(f.name || "").toLowerCase().includes(lower)) continue;
         if (state.kind !== "all" && kindOf(f.name) !== state.kind) continue;
-        found.push({ kind: "file", ...f, dir: path });
+        found.push(rebuildFile(f, path));
         if (found.length >= DEEP_MAX_FILES) break;
       }
       renderDeepProgress();
-      for (const d of (res.dirs || [])) {
+      for (const d of listing.dirs) {
         if (token !== state.deepToken) return;
         await walk(d.path);
       }
     };
+    if (!cache.at) cache.at = Date.now();
+    cache.root = state.path;
     await walk(state.path);
     if (token !== state.deepToken) return;
+    saveCache();
     state.deepBusy = false;
     state.deepFiles = found.sort((a, b) => compareName(a.name, b.name));
+    state.deepCached = fromCache;
     render();
-    if (!found.length) toast(`🔽 下の階層には「${word}」が見つかりませんでした`);
-    else toast(`🔽 下の階層で ${found.length}件 見つかりました`);
+    if (!found.length) toast(`🔽 下の階層には「${word}」が見つかりませんでした${fromCache ? "（覚えていた範囲で）" : ""}`);
+    else toast(`🔽 下の階層で ${found.length}件 見つかりました${fromCache ? "（すぐ出ました）" : ""}`);
   }
 
   function cancelDeep() {
@@ -1163,12 +1299,22 @@
       head.append(el("span", "trkBrowseDeepTitle",
         state.deepBusy
           ? `🔽 下の階層を探しています…（${state.deepScanned}フォルダー）`
-          : `🔽 下の階層の結果（${state.deepFiles.length}件）`));
+          : `🔽 下の階層の結果（${state.deepFiles.length}件）${state.deepCached ? "・すぐ" : ""}`));
       if (state.deepBusy) {
         const stop = el("button", "trkBrowseDeepStop", "やめる");
         stop.type = "button";
         stop.addEventListener("click", () => { cancelDeep(); });
         head.append(stop);
+      } else if (state.deepCached) {
+        /* 覚えていた結果を出しているとき：今の状態で探し直せるようにする */
+        const again = el("button", "trkBrowseDeepStop", "探し直す");
+        again.type = "button";
+        again.setAttribute("aria-label", "もう一度、今のフォルダーの中を探す");
+        again.addEventListener("click", () => {
+          clearSearchCache();
+          runSearch(state.query, { deep: true });
+        });
+        head.append(again);
       }
       append(head);
       /* 下の階層の結果も「同じ並べ替え・絞り込み」で見せる（フォルダーは出さない） */
@@ -1186,7 +1332,7 @@
     const bits = [];
     bits.push(`📁 ${view.dirs.length}／📄 ${view.files.length}`);
     if (view.hidden) bits.push(`（絞り込みで ${view.hidden}件 非表示）`);
-    if (state.deepFiles.length) bits.push(`🔽 下に ${state.deepFiles.length}件`);
+    if (state.deepFiles.length) bits.push(`🔽 下に ${state.deepFiles.length}件${state.deepCached ? "（覚えていた分）" : ""}`);
     if (state.truncated) bits.push("・多すぎるため途中まで");
     setStatus(bits.join(" "));
   }
@@ -1325,6 +1471,7 @@
       }
       state.home = false;
       state.cameHome = !!(opts && opts.fromHome);
+      revalidateCache(state.path, res);
       syncFavButton();
       writeLS(K_DIR, state.path);
       rememberRecentDir({ path: state.path, name: state.title });
@@ -1350,6 +1497,14 @@
       state.entries = [];
       render();
       setStatus("開けませんでした（権限が無いフォルダーかもしれません）");
+      /* ホームのカードから来たのに開けない＝フォルダーが消えた／名前が変わった。
+         同じカードを残すと毎回失敗するので、片付けて知らせる。 */
+      if (opts && opts.fromHome) {
+        removeFav(String(entry.path || ""), { remember: false });
+        toast(`この場所は開けませんでした（消えた可能性）: ${entry.name || entry.path}`);
+        showHome();
+        return false;
+      }
       return false;
     }
   }
@@ -1482,7 +1637,16 @@
     /* 下の階層まで検索 */
     search: (q, opts) => runSearch(q, opts),
     setDeep(on) { state.deep = !!on; writeLS(K_DEEP, state.deep ? "1" : "0"); syncDeepPicker(); },
-    deepInfo: () => ({ busy: state.deepBusy, scanned: state.deepScanned, files: state.deepFiles.length, query: state.deepQuery }),
+    deepInfo: () => ({
+      busy: state.deepBusy, scanned: state.deepScanned, files: state.deepFiles.length,
+      query: state.deepQuery, cached: state.deepCached || 0
+    }),
+    /* 覚えた検索結果を捨てる（次の 1 回は舐め直す） */
+    clearCache: () => { clearSearchCache(); return true; },
+    cacheInfo: () => ({
+      fresh: cacheFresh(), dirs: Object.keys(cache.dirs).length,
+      at: cache.at, root: cache.root
+    }),
     nav: () => ({ ...nav }),
     /* お気に入り・最近の場所 */
     favs: () => sortedFavs().map(f => ({ path: f.path, name: f.name, auto: !!f.auto, at: f.at || 0, seq: f.seq || 0 })),

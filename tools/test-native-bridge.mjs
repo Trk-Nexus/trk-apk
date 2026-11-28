@@ -1106,6 +1106,21 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
   favBtn.click();
   assert(B2c.isFav(firstPath) && favBtn.textContent === "★", "☆ で戻せる");
 
+  /* 消えたフォルダーのカードは、押したときに片付ける（毎回失敗させない） */
+  B2c.addFav({ path: "/gone/nowhere", name: "消えた場所" });
+  B2c.home();
+  const goneCard = document.getElementById("trkBrowseList").children
+    .filter(c => String(c.className).includes("trkBrowseHomeCard") && c.dataset.path === "/gone/nowhere")[0];
+  assert(!!goneCard, "消えた場所のカードがある（前提）");
+  globalThis.Capacitor.Plugins.TrkLibrary.listDir = async ({ path }) => {
+    if (path === "/gone/nowhere") throw new Error("ENOENT");
+    return { path, name: "x", dirs: [], files: [] };
+  };
+  goneCard.children.find(c => String(c.className).includes("trkBrowseHomeOpen")).click();
+  await new Promise(r => setTimeout(r, 0));
+  assert(!B2c.isFav("/gone/nowhere"), "開けない場所はお気に入りから外れる");
+  assert(B2c.state().home === true, "そのままホームに戻る");
+
   /* ← でホームへ戻る（ルート一覧へ飛ばない） */
   B2c.home();
   const hCard = document.getElementById("trkBrowseList").children
@@ -1236,7 +1251,66 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
   const withPath = deepRows.filter(r => String(r.title || "").includes("/0/Download"));
   assert(withPath.length >= 3, `結果の行にフォルダーの場所が入っている: ${withPath.length} / ${deepRows.length}`);
 
-  /* やめる（キャンセル）が効く：次のフォルダーで止まる */
+  /* ---- 検索結果のキャッシュ（2 回目を速く・M4.0） ---- */
+  B.clearCache();
+  const calls1 = [];
+  const rootListing = { path: "/0", name: "内部メモリ", dirs: [{ name: "Download", path: "/0/Download", uri: "u:/0/Download", count: 2 }], files: [] };
+  lib2.listDir = async ({ path }) => {
+    calls1.push(path);
+    if (path === "/0") return rootListing;
+    return Object.assign({ path, name: path.split("/").pop(), dirs: [], files: [] }, tree[path] || {});
+  };
+  const n1 = B.nav().listDir;
+  await B.search("曲", { deep: true });
+  const firstCallCount = B.nav().listDir - n1;
+  assert(firstCallCount > 0 && !B.deepInfo().cached, `1 回目は実際に舐める: ${firstCallCount}`);
+  const info1 = B.deepInfo();
+  assert(info1.files === 4, `1 回目の結果: ${info1.files}`);
+  assert(JSON.parse(localStorage.getItem("trk_apk_browse_cache") || "{}").dirs, "探した内容を覚える");
+
+  /* 2 回目：ネイティブを呼ばずに同じ答え */
+  calls1.length = 0;
+  await B.search("曲", { deep: true });
+  const info2 = B.deepInfo();
+  assert(calls1.length === 0, `2 回目はネイティブを呼ばない: ${calls1.length}`);
+  assert(info2.files === 4 && info2.cached > 0, `2 回目も同じ答えをすぐ返す: ${info2.files} / 覚えていた ${info2.cached}`);
+  assert(B.cacheInfo().dirs >= 3, `覚えているフォルダー数: ${B.cacheInfo().dirs}`);
+  /* 絞り込みは、覚えた結果にも効く */
+  B.setKind("video");
+  await B.search("曲", { deep: true });
+  assert(B.deepInfo().files === 1, `2 回目も絞り込みが効く: ${B.deepInfo().files}`);
+  B.setKind("all");
+
+  /* 中身が変わったら（更新日時が変わったら）覚え直す＝増えたファイルが出る */
+  tree["/0/Download"].files.push({ name: "曲E.mp3", uri: "u:/0/Download/曲E.mp3", size: 50, mime: "audio/mpeg" });
+  tree["/0/Download"].modified = 999;
+  /* フォルダーを開き直すと気づく（更新日時を見ている） */
+  lib2.listDir = async ({ path }) => {
+    if (path === "/0") return rootListing;
+    return Object.assign({ path, name: path.split("/").pop(), dirs: [], files: [] }, tree[path] || {});
+  };
+  await B.open({ home: false, remember: "/0/Download" });
+  await new Promise(r => setTimeout(r, 0));
+  await B.search("曲", { deep: true });
+  assert(B.deepInfo().files === 5, `増えたファイルも出る（覚え直す）: ${B.deepInfo().files}`);
+
+  /* 期限切れ（10 分）は使わない */
+  const rawCache = JSON.parse(localStorage.getItem("trk_apk_browse_cache") || "{}");
+  rawCache.at = Date.now() - 11 * 60 * 1000;
+  localStorage.setItem("trk_apk_browse_cache", JSON.stringify(rawCache));
+  B.clearCache();
+  assert(B.cacheInfo().fresh === false && B.cacheInfo().dirs === 0, "捨てられる");
+  let calledAfterClear = 0;
+  lib2.listDir = async ({ path }) => {
+    calledAfterClear++;
+    if (path === "/0") return rootListing;
+    return Object.assign({ path, name: "x", dirs: [], files: [] }, tree[path] || {});
+  };
+  await B.search("曲", { deep: true });
+  assert(calledAfterClear > 0, "捨てたあとは舐め直す");
+
+  /* やめる（キャンセル）が効く：次のフォルダーで止まる（覚えている分は捨てて、素の状態で試す） */
+  B.clearCache();
   let slowCalls = 0;
   lib2.listDir = async ({ path }) => {
     slowCalls++;
