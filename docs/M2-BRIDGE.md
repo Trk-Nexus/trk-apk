@@ -132,3 +132,22 @@ TrkFileServer：ContentResolver / FileInputStream から Range（206）付きで
 - `MainActivity` で `WebView.setWebContentsDebuggingEnabled(true)`（**M5 のリリース前に無効化**）。
 - `TrkFileServer` は応答に CORS ヘッダ（`Access-Control-Allow-Origin: *` 等）と
   `OPTIONS` 204 を追加（将来の CORS モード fetch / WebAudio 対策。同オリジン運用では未使用）。
+
+## 7. M2.6 追補（2026-11-28 外部レビュー反映）
+
+外部レビュー（`2026-11-28-trk-apk-m2-6-shared-playback.patch`）の trk-apk 側。
+
+- **全体読みは fetch 優先**：`arrayBuffer()/text()/getFile()` の実体化は `/trk-file` を
+  Range 付き `fetch` で読む（256MB 上限・メモリ約1/3）。fetch が使えない／配信が落ちている
+  場合のみ従来の base64 ブリッジへフォールバック（32MB 上限の予備）。
+- **遅延ファイルは `new File([x])` でも壊さない**：`TrkCompatFile`（`window.File` 差し替え）が
+  単一部品に遅延ファイルを受け取ったら、名前/MIME を差し替えた遅延ファイルを返す。
+  "[object Object]"（15バイト）化と保存後の再生不能・`15|曲名` の重複キーを防止。
+  `instanceof File` は元の File と同一の挙動（上流の判定を変えない）。
+- **💾ON の実体化は throw しない**：読み切りに失敗しても遅延のまま返し、
+  上流 `scanHandle` のフォルダー走査全体を止めない（32〜96MB の曲が1つあるだけで0曲になっていた対策）。
+- **走査のゴム除去（native）**：`TrkFilesPlugin.isJunk()` が Thumbs.db / desktop.ini /
+  AlbumArt_{…}.jpg / `__MACOSX` / `$RECYCLE.BIN` / `System Volume Information` / `LOST.DIR` 等を
+  候補・件数の双方から除外。上限 3000→**6000**（上流の走査6000件に一致）、結果に `truncated` を追加。
+- テスト：31→**44**（fetch の Range／200無視／配信停止フォールバック／50MB 読込、
+  `new File([遅延])` の互換、💾ON getFile の非throw を追加）。

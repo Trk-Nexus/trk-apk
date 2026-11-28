@@ -20,7 +20,8 @@
   "use strict";
 
   const MAX_MATERIALIZE = 96 * 1024 * 1024;   /* 「💾 端末に残す」ON 時に実体化する上限 */
-  const MAX_BRIDGE_READ = 32 * 1024 * 1024;   /* arrayBuffer/text の1回上限 */
+  const MAX_BRIDGE_READ = 32 * 1024 * 1024;   /* base64 ブリッジで読む上限（fetch が使えないときの予備） */
+  const MAX_FETCH_READ = 256 * 1024 * 1024;   /* M2.6: /trk-file を fetch で読む上限（解析・逆再生など全体読み） */
   const CHUNK = 2 * 1024 * 1024;              /* ネイティブ橋渡しの刻み */
   const TREE_TTL = 10000;                     /* 走査結果のキャッシュ（連続 walk の間だけ生きる） */
 
@@ -310,7 +311,37 @@
     return out;
   }
 
+  /* M2.6: 中身は /trk-file（TrkFileServer）から fetch で読む。
+     base64 ブリッジ（2MB 刻み・32MB 上限）より速く、メモリも 1/3 で済む。
+     Range が効かない応答（200 全文）でも、ここで切り出して同じ結果にする。 */
+  async function fetchBytes(uri, sizeHint, byteOffset) {
+    if (typeof fetch !== "function") throw new Error("fetch unavailable");
+    const start = byteOffset > 0 ? byteOffset : 0;
+    const want = sizeHint > 0 ? sizeHint : 0;
+    if (want > MAX_FETCH_READ) throw new Error("file too large to read");
+    const headers = {};
+    if (start > 0 || want > 0) headers.Range = `bytes=${start}-${want > 0 ? start + want - 1 : ""}`;
+    const res = await fetch(playbackUrl(uri, ""), { headers, cache: "no-store" });
+    if (!res || (res.status !== 200 && res.status !== 206)) throw new Error("trk-file status " + (res && res.status));
+    let bytes = new Uint8Array(await res.arrayBuffer());
+    if (res.status === 200 && start > 0) bytes = bytes.subarray(start);   /* Range を無視された */
+    if (want > 0 && bytes.length > want) bytes = bytes.subarray(0, want);
+    if (bytes.byteOffset || bytes.byteLength !== bytes.buffer.byteLength) bytes = bytes.slice();
+    return bytes;
+  }
+
   async function readAllBytes(uri, sizeHint, byteOffset) {
+    if (sizeHint === 0) return new Uint8Array(0);
+    try {
+      return await fetchBytes(uri, sizeHint, byteOffset);
+    } catch (e) {
+      if (sizeHint > MAX_FETCH_READ) throw e;
+      /* fetch が使えない／配信が落ちている → 従来の base64 ブリッジへ */
+    }
+    return readViaBridge(uri, sizeHint, byteOffset);
+  }
+
+  async function readViaBridge(uri, sizeHint, byteOffset) {
     const native = trkNative();
     if (!native) throw new Error("TrkFiles unavailable");
     const want = sizeHint > 0 ? sizeHint : 0;
@@ -471,8 +502,12 @@
     const name = String(self.name || "file");
     const type = normalizeMime(name, entry.mime || "");
     if (keepSharedOn() && size > 0 && size <= MAX_MATERIALIZE) {
-      const bytes = await readAllBytes(entry.uri, size);
-      return new File([bytes], name, { type, lastModified: Date.now() });
+      /* M2.6: 実体化に失敗しても throw しない。上流の scanHandle は getFile の例外で
+         フォルダー全体の走査を止めてしまう（32〜96MB の曲が1つあるだけで0曲になっていた）。 */
+      try {
+        const bytes = await readAllBytes(entry.uri, size);
+        if (bytes.length === size) return new OrigFile([bytes], name, { type, lastModified: Date.now() });
+      } catch (_) { /* 遅延のまま返す */ }
     }
     /* 既定：中身は読まない。name/size/type と URI だけを持つ（保存もここだけ保存される） */
     return { name, size, type, lastModified: Date.now(), __trkNativeFile: entry.uri };
@@ -480,7 +515,7 @@
 
   async function fileArrayBuffer(self) {
     const size = Math.max(0, Number(self.size) || 0);
-    if (size > MAX_BRIDGE_READ) throw new Error("file too large for bridge read");
+    if (size > MAX_FETCH_READ) throw new Error("file too large to read");
     if (size === 0) return new ArrayBuffer(0);
     const off = typeof self.__trkSliceStart === "number" && self.__trkSliceStart > 0 ? self.__trkSliceStart : 0;
     const bytes = await readAllBytes(self.__trkNativeFile, size, off);
@@ -550,6 +585,47 @@
   defineMarkerMethod("__trkNativeFile", "stream", fileStream);
   defineMarkerMethod("__trkNativeFile", "slice", fileSlice);
   /* size / name / type / lastModified はデータ（自分のプロパティ）として持つので触らない */
+
+  /* ================= M2.6: new File([遅延ファイル]) を壊さない =================
+   * 上流は「File でなければ new File([x], name) で包む」書き方をする
+   * （library.js の sharedItem／reloadSavedMedia、media.js の withMimeHint）。
+   * 遅延ファイル（データだけのプレーンオブジェクト）を包むと中身が "[object Object]"（15バイト）になり、
+   * 「💾 端末に残す」をオンにした共有曲などが「この曲を再生できませんでした」になっていた。
+   * 唯一の部品が遅延ファイルのときだけ、名前と MIME を差し替えた遅延ファイルを返す（中身は URI のまま）。
+   * instanceof File の結果は元の File と同じに保つ。 */
+  function isLazyFile(v) {
+    return !!(v && typeof v === "object" && typeof v.__trkNativeFile === "string" &&
+      !(typeof Blob === "function" && v instanceof Blob));
+  }
+  function lazyRename(src, name, opts) {
+    const o = opts || {};
+    const out = {
+      name: name === undefined ? src.name : String(name),
+      size: Math.max(0, Number(src.size) || 0),
+      type: o.type !== undefined ? String(o.type) : (src.type || ""),
+      lastModified: Number(o.lastModified) || Number(src.lastModified) || Date.now(),
+      __trkNativeFile: src.__trkNativeFile
+    };
+    if (typeof src.__trkSliceStart === "number") out.__trkSliceStart = src.__trkSliceStart;
+    return out;
+  }
+  const OrigFile = typeof File === "function" ? File : null;
+  if (OrigFile) {
+    try {
+      class TrkCompatFile extends OrigFile {
+        constructor(parts, name, opts) {
+          if (Array.isArray(parts) && parts.length === 1 && isLazyFile(parts[0])) {
+            return lazyRename(parts[0], name, opts);   /* 派生クラスはオブジェクトを返せば super 不要 */
+          }
+          super(parts, name, opts);
+        }
+        static [Symbol.hasInstance](v) {
+          return v instanceof OrigFile;
+        }
+      }
+      window.File = TrkCompatFile;
+    } catch (_) { /* noop：古い WebView では包まない */ }
+  }
 
   /* ================= URL.createObjectURL / revokeObjectURL のパッチ ================= */
 
@@ -680,6 +756,7 @@
        /trk-file から実際に fetch してバイト数と Content-Type を返す。
        ブラウザのコンソール（chrome://inspect）で `await TrkNative.selfTest()` と打てば
        「配信が届いているか」をその場で判定できる。 */
+    isLazyFile,
     async selfTest() {
       const out = {
         available,

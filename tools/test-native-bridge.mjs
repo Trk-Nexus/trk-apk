@@ -29,6 +29,7 @@ globalThis.location = {
   reload() {}
 };
 Object.defineProperty(globalThis, "navigator", { value: {}, configurable: true }); /* serviceWorker なし → evict はスキップ */
+globalThis.__RealURL = URL; /* M2.6: fetch スタブが本物の URL 構築子を使う（ブリッジのラップ対象にしない） */
 /* Node の URL クラスは undici の fetch が使うので壊さず、static だけ足す
    （ブリッジが createObjectURL をラップする対象になる） */
 globalThis.URL.createObjectURL = () => "blob:stub";
@@ -57,6 +58,31 @@ globalThis.Capacitor = {
       async requestNotificationPermission() { return { granted: true }; }
     }
   }
+};
+
+/* M2.6: /trk-file 配信（TrkFileServer）の fetch スタブ。Range（単一）に 206 で応える。
+   fetchMode="fail" で落ちている配信、"norange" で Range を無視する配信を再現する。
+   /trk-file 以外（data: のアートワーク等）は本物の fetch へ素通しする。 */
+let fetchMode = "ok";
+let fetchCalls = 0;
+const BIG = 50 * 1024 * 1024;            /* 32MB（ブリッジ上限）を超える曲 */
+const __realFetch = globalThis.fetch;
+globalThis.fetch = async (url, init = {}) => {
+  const s = String(url);
+  if (!s.includes("/trk-file?")) return __realFetch(url, init);
+  fetchCalls++;
+  if (fetchMode === "fail") throw new TypeError("Failed to fetch");
+  const u = new globalThis.__RealURL(s);
+  const target = u.searchParams.get("u");
+  const body = target === "content://x/big.flac" ? Buffer.alloc(BIG, 7) : DATA;
+  const range = (init.headers || {}).Range;
+  let status = 200, out = body;
+  const m = range && fetchMode !== "norange" ? /^bytes=(\d+)-(\d*)$/.exec(range) : null;
+  if (m) {
+    const a = Number(m[1]), b = m[2] ? Math.min(Number(m[2]), body.length - 1) : body.length - 1;
+    status = 206; out = body.subarray(a, b + 1);
+  }
+  return { status, async arrayBuffer() { return out.buffer.slice(out.byteOffset, out.byteOffset + out.length); } };
 };
 
 /* Node の undici（fetch の初回呼び出しで Response 等を mixin する）が
@@ -135,7 +161,43 @@ assert(pong.ok === true && pong.server === true, "ping → server installed");
 assert(/service worker disabled/.test(src), "register を reject するパッチが存在");
 assert(/evictServiceWorker/.test(src), "起動時 evict（unregister+リロード）が存在");
 
-/* 8) M3: navigator.mediaSession → TrkMedia プラグインのシム */
+/* 8) M2.6: fetch 経由の読み取り（Range・無視された Range・落ちた配信） */
+fetchCalls = 0;
+assert(Buffer.from(await s1.arrayBuffer()).toString() === "456789" && fetchCalls === 1, "slice は /trk-file を Range 付き fetch で読む");
+fetchMode = "norange";
+assert(Buffer.from(await s1.arrayBuffer()).toString() === "456789", "Range を無視した 200 応答でも同じ範囲を返す");
+fetchMode = "fail";
+assert(Buffer.from(await s1.arrayBuffer()).toString() === "456789", "配信が落ちていたら base64 ブリッジで読む");
+fetchMode = "ok";
+const big = { name: "big.flac", size: BIG, type: "audio/flac", __trkNativeFile: "content://x/big.flac" };
+const bigBuf = await big.arrayBuffer();
+assert(bigBuf.byteLength === BIG, "32MB を超える曲も読める（解析・逆再生が止まらない）");
+
+/* 9) M2.6: new File([遅延]) が "[object Object]" にならない */
+const wrapped = new File([f], "renamed.flac", { type: "audio/flac" });
+assert(T.isLazyFile(wrapped) && wrapped.size === 16 && wrapped.name === "renamed.flac", "new File([遅延]) は遅延ファイルのまま（中身を壊さない）");
+assert(URL.createObjectURL(wrapped).startsWith("https://localhost/trk-file?"), "包み直した遅延ファイルも /trk-file で再生");
+const wrappedSlice = new File([s1], "x");
+assert(wrappedSlice.__trkSliceStart === 4 && wrappedSlice.size === 6, "slice の開始位置も引き継ぐ");
+const real = new File(["abc"], "a.txt");
+assert(real instanceof File && real.size === 3 && !T.isLazyFile(real), "普通の File はそのまま作れる");
+assert(!(f instanceof File), "遅延ファイルは instanceof File ではない（上流の判定を変えない）");
+assert(new Blob(["x"]) instanceof Blob, "Blob は触らない");
+
+/* 10) M2.6: 「💾 端末に残す」ON の getFile は失敗しても throw しない（走査全体を止めない） */
+globalThis.core = { settings: { libKeepShared: true } };
+const entrySmall = { kind: "file", name: "s.flac", __trkNativeFileEntry: { uri: "content://x/s.flac", size: 16, mime: "audio/flac" } };
+const mat = await entrySmall.getFile();
+assert(mat instanceof File && !T.isLazyFile(mat) && mat.size === 16, "ON：小さい曲は本物の File に実体化（fetch）");
+fetchMode = "fail";
+const bigEntry = { kind: "file", name: "b.flac", __trkNativeFileEntry: { uri: "content://x/b.flac", size: 40 * 1024 * 1024, mime: "" } };
+let threw = false, lazyBack = null;
+try { lazyBack = await bigEntry.getFile(); } catch (_) { threw = true; }
+assert(!threw && T.isLazyFile(lazyBack), "ON：読み切れない曲は例外にせず遅延のまま返す");
+fetchMode = "ok";
+delete globalThis.core;
+
+/* 11) M3: navigator.mediaSession → TrkMedia プラグインのシム */
 const mediaCalls = [];
 Capacitor.Plugins.TrkMedia = {
   async setState(o) { mediaCalls.push(o.state || {}); }
@@ -178,7 +240,7 @@ globalThis.TrkMediaDispatch("pause", {});
 assert(pauseHits === 1, "pause ディスパッチ");
 assert(globalThis.__trkMediaShim.playbackState === "playing", "playbackState の現在値を保持");
 
-/* 9) 注入順序（staged index.html が在るとき）: native-bridge が fx-dock より前 */
+/* 12) 注入順序（staged index.html が在るとき）: native-bridge が fx-dock より前 */
 try {
   const staged = readFileSync(join(root, "mobile-web", "index.html"), "utf8");
   const iBridge = staged.indexOf("js/native-bridge.js");
