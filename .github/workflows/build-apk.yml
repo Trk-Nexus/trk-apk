@@ -45,6 +45,37 @@ jobs:
       - name: Bridge unit tests（M2.5 回帰＋M3 mediaSession シム・注入順序）
         run: node tools/test-native-bridge.mjs
 
+      # Media3 FFmpeg 拡張（androidx/media の decoder_ffmpeg）。Maven 非公開のため自前ビルド。
+      # README 検証済み: NDK r26b / FFmpeg release/6.0 / CMake 3.22.1 / ANDROID_ABI=24(=minSdk)
+      - name: Cache FFmpeg android-libs
+        uses: actions/cache@v4
+        with:
+          path: android/media3-ffmpeg/src/main/jni/ffmpeg/android-libs
+          key: ffmpeg-android-libs-${{ runner.os }}-r6.0-24-alac-ac3-eac3-dca-mlp-truehd-mp1-mp2-mp3-flac-opus-vorbis-aac-amrnb-amrwb-pcm_mulaw-pcm_alaw-v1
+
+      - name: Build FFmpeg static libs（decoder 拡張用）
+        working-directory: android/media3-ffmpeg/src/main
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_VER="26.1.10909125"
+          CMAKE_VER="3.22.1"
+          sdkmanager "ndk;${NDK_VER}" "cmake;${CMAKE_VER}" >/dev/null
+          NDK_PATH="${ANDROID_HOME}/ndk/${NDK_VER}"
+          FFMPEG_MODULE_PATH="$(pwd)"
+          if [ ! -f jni/ffmpeg/android-libs/arm64-v8a/libavcodec.a ]; then
+            cd jni
+            [ -d ffmpeg/.git ] || git clone --depth1 --branch release/6.0 https://github.com/FFmpeg/FFmpeg.git ffmpeg
+            cd ..
+            ./jni/build_ffmpeg.sh "${FFMPEG_MODULE_PATH}" "${NDK_PATH}" linux-x86_64 24 \
+              alac ac3 eac3 dca mlp truehd mp1 mp2 mp3 flac opus vorbis aac amrnb amrwb pcm_mulaw pcm_alaw
+          else
+            echo "Using cached FFmpeg android-libs"
+            [ -d jni/ffmpeg/.git ] || git clone --depth1 --branch release/6.0 https://github.com/FFmpeg/FFmpeg.git jni/ffmpeg
+          fi
+          test -f jni/ffmpeg/android-libs/arm64-v8a/libavcodec.a
+          test -f jni/ffmpeg/android-libs/armeabi-v7a/libavcodec.a
+
       - name: Build debug APK
         working-directory: android
         shell: bash

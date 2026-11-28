@@ -60,7 +60,7 @@ globalThis.Capacitor = {
     TrkPlayer: {
       calls: [],
       stateCb: null,
-      async load({ uri }) { this.calls.push(["load", uri]); },
+      async load({ uri, mime }) { this.calls.push(["load", uri, mime || ""]); },
       async play() { this.calls.push(["play"]); },
       async pause() { this.calls.push(["pause"]); },
       async seek({ seconds }) { this.calls.push(["seek", seconds]); },
@@ -289,7 +289,7 @@ for (const t of ["loadedmetadata", "canplay", "play", "playing", "pause", "timeu
 }
 assert(T.installVideoFacadeOn(fakeVideo) === true, "フェアシードを設置");
 assert(T.installVideoFacadeOn(fakeVideo) === false, "二重設置はしない");
-const trkUrl = "https://localhost/trk-file?u=" + encodeURIComponent("content://x/foo.flac");
+const trkUrl = "https://localhost/trk-file?u=" + encodeURIComponent("content://x/foo.flac") + "&m=" + encodeURIComponent("audio/flac");
 
 /* web バックエンド（既定）では native に触れない */
 fakeVideo.src = trkUrl;
@@ -302,6 +302,7 @@ TP.calls.length = 0;
 fakeVideo.src = trkUrl;
 await new Promise(r => setTimeout(r, 0));
 assert(TP.calls.some(c => c[0] === "load" && c[1] === "content://x/foo.flac"), "native load へ content:// を渡す");
+assert(TP.calls.some(c => c[0] === "load" && c[2] === "audio/flac"), "m= パラメータを MIME ヒントとして渡す");
 assert(TP.calls.some(c => c[0] === "addListener"), "state リスナを登録");
 assert(fakeVideo.src === trkUrl, "src ゲッタは URL を返す");
 assert(Number.isNaN(fakeVideo.duration), "読込前 duration は NaN");

@@ -9,6 +9,7 @@ import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 
 import com.getcapacitor.JSObject;
@@ -62,7 +63,17 @@ public class TrkPlayerPlugin extends Plugin {
     private ExoPlayer ensurePlayer() {
         if (player == null) {
             Context ctx = getContext();
-            player = new ExoPlayer.Builder(ctx).build();
+            /* M3-P2.1 安定化:
+               - EXTENSION_RENDERER_MODE_ON … 端末の MediaCodec が使える曲はそちら、
+                 使えない曲だけ FFmpeg 拡張（android/media3-ffmpeg・ALAC/AC3/DTS 等）にフォールバック。
+                 FfmpegLibrary.supportsFormat() はビルド済みデコーダを実行時確認するため、
+                 未コンパイルのコーデックは無害に「非対象」となる。
+               - setEnableDecoderFallback(true) … 端末デコーダの初期化失敗時に代替デコーダへ
+                 （「ある曲は鳴る・鳴らない」の端末依存バグを吸収）。 */
+            DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(ctx)
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                .setEnableDecoderFallback(true);
+            player = new ExoPlayer.Builder(ctx, renderersFactory).build();
             player.addListener(new Player.Listener() {
                 @Override
                 public void onPlaybackStateChanged(int state) {
@@ -139,12 +150,18 @@ public class TrkPlayerPlugin extends Plugin {
             call.reject("uri required");
             return;
         }
+        String mime = call.getString("mime");
         main.post(() -> {
             try {
                 ExoPlayer p = ensurePlayer();
                 currentUri = uri;
                 lastError = null;
-                p.setMediaItem(MediaItem.fromUri(uri));
+                MediaItem.Builder item = new MediaItem.Builder().setUri(uri);
+                /* MIME ヒント（/trk-file の m= パラメータ由来）で抽出器・レンダラ選択を安定させる */
+                if (mime != null && !mime.isEmpty() && !"application/octet-stream".equals(mime)) {
+                    item.setMimeType(mime);
+                }
+                p.setMediaItem(item.build());
                 p.prepare();
                 resolveOk(call);
             } catch (Throwable t) {

@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Media3 FFmpeg 拡張（androidx/media の libraries/decoder_ffmpeg を同梱した自前ビルドモジュール）。
+// FFmpeg は Maven 非公開（README: "not provided via Google's Maven repository"）のため、
+// CI で build_ffmpeg.sh を実行して android-libs を作ってから gradle の CMake が
+// libffmpegJNI.so をリンクする。ソース一式のライセンスは Apache-2.0（各ファイルのヘッダ参照）。
+// 詳細: docs/MEDIA3-MIGRATION.md「FFmpeg 拡張」節。
+apply plugin: 'com.android.library'
+
+android {
+    namespace 'androidx.media3.decoder.ffmpeg'
+    compileSdk rootProject.ext.compileSdkVersion
+    // README 検証済みの NDK r26b に固定（CI の sdkmanager と一致させる）
+    ndkVersion '26.1.10909125'
+
+    defaultConfig {
+        minSdk rootProject.ext.minSdkVersion
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_STL=c++_static'
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+// ffmpeg の android-libs が無い環境（ローカルで未ビルド）では native ビルドを無効化し
+// gradle sync/compile を通す（upstream decoder_ffmpeg/build.gradle.kts と同じ方針）。
+// Java クラスは残るので、実行時に FfmpegLibrary.isAvailable()=false になり安全にフォールバック。
+if (project.file('src/main/jni/ffmpeg/android-libs').exists()) {
+    android.externalNativeBuild.cmake.path = file('src/main/jni/CMakeLists.txt')
+    android.externalNativeBuild.cmake.version = '3.22.1'
+}
+
+dependencies {
+    implementation "androidx.media3:media3-decoder:$media3Version"
+    implementation "androidx.media3:media3-exoplayer:$media3Version"
+    implementation "androidx.annotation:annotation:1.9.1"
+    // FfmpegLibrary の @MonotonicNonNull 用（media3 の同梱ビルドからの移植で必須）
+    implementation "org.checkerframework:checker-qual:3.42.0"
+}
