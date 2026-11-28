@@ -75,7 +75,7 @@ TrkFileServer：ContentResolver / FileInputStream から Range（206）付きで
 | 実機での初回〜再起動の確認 | **未検証**（[Issue #2](https://github.com/Trk-Nexus/trk-apk/issues/2)） |
 | 「共有をやめる」で OS 側の永続許可を手放すか | JS 側の登録簿消去のみ（OS grant は残る）。必要なら `TrkNative.removeFolder` を呼ぶUIを上流に相談 |
 | 「💾 端末に残す」＋ 96MB 超の曲 | 実体化せず遅延のまま → 保存時の内容が壊れる恐れ（上限は上流の SHARED_MB と合わせて再検討） |
-| `slice()` は同期で中身を切れない | 実呼び出しは `NotSupportedError`（画像表示は createObjectURL パッチが先に返るので影響なし） |
+| `slice()` | **M2.5 で解消**：開始オフセットを持つ遅延オブジェクトを返し、`arrayBuffer()` がそこから読む（プローブ・解析キャッシュ鍵・タグ抽出が動く） |
 | 全ファイルアクセス時の「ピッカー無し自動ルート」（VLC 風 Music 自動検出） | **M2-2**（API 実装済・UI/文言は上流依存） |
 | 通知（M3 のメディア通知） | API 実装済・呼び出しは未（M3） |
 
@@ -87,3 +87,48 @@ TrkFileServer：ContentResolver / FileInputStream から Range（206）付きで
 | `apk/js/native-bridge.js` | JS ブリッジ（オーバーレイ） |
 | `tools/prepare-mobile-web.mjs` | staged `index.html` への script 注入 |
 | `docs/M2-BRIDGE.md`（本ファイル）・`docs/ROADMAP.md`・`docs/PERMISSIONS.md` | 記録 |
+
+## 6. M2.5 不具合（2026-11-28 実機報告）：共有曲だけ再生できない
+
+**症状**：「ミュージックフォルダを共有」で登録した曲をメディアプレーヤーモードで開くと
+「この曲を再生できませんでした（形式かファイルを確認してください）」。
+「曲ファイルを追加」の曲は再生できる（＝ `content://` の読み取り自体は動く）。
+
+**主因 — Service Worker による吸い込み**：
+
+1. 上流 `sw.js` の fetch ハンドラは、オリジンとパスが scope 内のあらゆる GET を `respondWith` で拾う。
+2. ページ（`https://localhost`）は SW に制御されており、`/trk-file` はその scope（ルート）に含まれる。
+3. SW 内部の `fetch()` は Capacitor の `ServiceWorkerClient`（`resolveServiceWorkerRequests` 既定 **true**、
+   `Bridge.java` の `loadWebView()`）に流れ、**`WebViewLocalServer`（アプリ資産の配信）に到達**する。
+4. すると `/trk-file` は自前の `TrkFileWebViewClient` → `TrkFileServer` に**一切届かない** →
+   ローカルサーバは未知パスを応答できず、メディアは読み込み失敗になる。
+
+**対策（`apk/js/native-bridge.js`）**：
+
+- `navigator.serviceWorker.register` を起動時に `Promise.reject` へ差し替え
+  （`sw-update.js` は `.catch(() => {})` で拾うので安全）。
+- 既存の登録を `unregister` し、制御中のページはリロード1回でコントローラを外す
+  （`sessionStorage.trkSwEvicted` でループ防止）。リロード後は登録が無いので二度目は走らない。
+- APK のアセットは Capacitor がローカル配信するので SW は不要。オフライン・
+  share-target も APK では未使用（将来の共有受け取りは Android インテント側で実装する）。
+
+**副因（併併発しうる別バグ）と対策**：
+
+- **MIME 空**：スキャン由来の `mime` が空/汎用値だと上流 `withMimeHint` が
+  `new File([plainObject])` を作って中身が化ける → `normalizeMime()` で拡張子から必ず補完
+  （`fileGetFile` と `playbackUrl` の両方）。
+- **`slice()` が throw**：先頭バイト読み取り（`loadMedia` の失敗理由診断・解析キャッシュ鍵・
+  タグ抽出）が全滅 → 遅延 slice（`__trkSliceStart`）に全面置換、`arrayBuffer()` が
+  `readAllBytes(uri, size, offset)` でその位置から読む。
+
+**診断の足し上げ（実機で原因を切り出す）**：
+
+- `TrkNative.ping()` → ネイティブ：配信クライアント（`TrkFileWebViewClient`）が
+  `Bridge` に載っているか・Resolver の有無。
+- `TrkNative.installFileServer()` → 起動時にクライアントを（再）設置する保険。
+- `TrkNative.selfTest()` → 共有フォルダから音源1曲を取り、`/trk-file` を実際に `fetch` して
+  `status` / `content-type` / 先頭バイト数を返す（`chrome://inspect` のコンソールから実行）。
+- `TrkFileServer` は失敗時に `Logger.warn` に理由を残す（404 の内訳・例外）。
+- `MainActivity` で `WebView.setWebContentsDebuggingEnabled(true)`（**M5 のリリース前に無効化**）。
+- `TrkFileServer` は応答に CORS ヘッダ（`Access-Control-Allow-Origin: *` 等）と
+  `OPTIONS` 204 を追加（将来の CORS モード fetch / WebAudio 対策。同オリジン運用では未使用）。

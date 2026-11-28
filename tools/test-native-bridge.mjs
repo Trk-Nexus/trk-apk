@@ -1,0 +1,128 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: GPL-3.0-or-later
+/**
+ * apk/js/native-bridge.js のロジック検証（Node 上で最小ブラウザスタブして読み込み）。
+ *
+ * 検証するもの（M2.5 の修正と回帰）：
+ *   1. normalizeMime：空/汎用 MIME を拡張子から補完すること（withMimeHint 化けの防止）
+ *   2. playbackUrl：同オリジンの /trk-file URL を組み立てること
+ *   3. 遅延 slice：__trkSliceStart を持ち、ネスト・負数・空レンジの Blob 仕様に従うこと
+ *   4. arrayBuffer：スライスのオフセットから実際に読むこと（ブリッジ経由）
+ *   5. createObjectURL / revokeObjectURL パッチ
+ *   6. ping（ネイティブ配信クライアントの状態確認）
+ *
+ * 実行：node tools/test-native-bridge.mjs （CI の build前に走る）
+ */
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+/* ---------- 最小ブラウザスタブ ---------- */
+globalThis.window = globalThis;
+globalThis.document = { documentElement: { dataset: {} } };
+globalThis.sessionStorage = { getItem: () => null, setItem: () => {} };
+globalThis.location = {
+  origin: "https://localhost",
+  hostname: "localhost",
+  reload() {}
+};
+Object.defineProperty(globalThis, "navigator", { value: {}, configurable: true }); /* serviceWorker なし → evict はスキップ */
+globalThis.URL = { createObjectURL: () => "blob:stub", revokeObjectURL: () => {} };
+globalThis.atob = (s) => Buffer.from(s, "base64").toString("binary");
+globalThis.btoa = (s) => Buffer.from(s, "binary").toString("base64");
+globalThis.TextDecoder = class {
+  decode(buf) { return Buffer.from(buf).toString("utf8"); }
+};
+
+/* ブリッジ readFile スタブ：content://fake に 16 バイトのデータ */
+const DATA = Buffer.from("0123456789abcdef", "utf8");
+globalThis.Capacitor = {
+  Plugins: {
+    TrkFiles: {
+      async readFile({ offset = 0, length = 1024 }) {
+        const slice = DATA.subarray(offset, offset + length);
+        return {
+          data: slice.toString("base64"),
+          bytes: slice.length,
+          eof: offset + slice.length >= DATA.length
+        };
+      },
+      async ping() { return { ok: true, server: true, resolver: true }; },
+      async installFileServer() { return { ok: true, server: true }; }
+    }
+  }
+};
+
+const src = readFileSync(join(root, "apk", "js", "native-bridge.js"), "utf8");
+(0, eval)(src); /* IIFE をグローバルスコープで実行 */
+
+let failed = 0;
+const assert = (cond, msg) => {
+  if (cond) {
+    console.log("  ok   -", msg);
+  } else {
+    failed++;
+    console.error("  FAIL -", msg);
+  }
+};
+
+const T = globalThis.TrkNative;
+assert(!!T && T.available === true, "TrkNative を公開し available=true");
+
+/* 1) MIME 補完 */
+const noExt = decodeURIComponent(T.playbackUrl("content://media/external/audio/media/1", ""));
+assert(noExt.includes("m=application/octet-stream"), "拡張子なし → application/octet-stream");
+const generic = decodeURIComponent(T.playbackUrl("content://x/foo/bar.flac", "application/octet-stream"));
+assert(generic.includes("m=audio/flac"), "汎用 MIME → 拡張子から audio/flac");
+const explicit = decodeURIComponent(T.playbackUrl("content://x/foo/bar.m4a", "audio/mp4"));
+assert(explicit.includes("m=audio/mp4"), "明示 MIME はそのまま");
+
+/* 2) playbackUrl は同オリジンの /trk-file */
+const url = T.playbackUrl("content://x/foo/bar.flac", "");
+assert(url.startsWith("https://localhost/trk-file?u="), "同オリジン /trk-file URL: " + url.slice(0, 48));
+
+/* 3) 遅延 slice */
+const f = { name: "bar.flac", size: 16, type: "audio/flac", __trkNativeFile: "content://x/foo/bar.flac" };
+const s1 = f.slice(4, 10);
+assert(s1 && s1.size === 6, "slice(4,10).size === 6");
+assert(s1.__trkSliceStart === 4, "slice の開始オフセットを保持");
+const s2 = s1.slice(2);
+assert(s2.__trkSliceStart === 6 && s2.size === 4, "ネスト slice はオフセットを加算");
+const tail = f.slice(-4);
+assert(tail.__trkSliceStart === 12 && tail.size === 4, "負の start（末尾から）を Blob 仕様どおり");
+const emptyRange = f.slice(8, 8);
+assert(emptyRange.size === 0, "空レンジ → size 0");
+assert(typeof f.slice === "function", "studyIsBlob ゲート（slice 存在）を満たす");
+
+/* 4) arrayBuffer がスライス位置から読む */
+const slicedBytes = Buffer.from(await s1.arrayBuffer());
+assert(slicedBytes.toString() === "456789", `slice.arrayBuffer() = ${JSON.stringify(slicedBytes.toString())}（期待 "456789"）`);
+const fullBytes = Buffer.from(await f.arrayBuffer());
+assert(fullBytes.toString() === "0123456789abcdef", "全文 arrayBuffer が 16 バイト");
+
+/* 空ファイル */
+const emptyFile = { name: "e.txt", size: 0, type: "text/plain", __trkNativeFile: "content://e" };
+const emptyBuf = await emptyFile.arrayBuffer();
+assert(emptyBuf.byteLength === 0, "空ファイル → 0 バイト");
+
+/* text() もスライス位置から */
+const text = await s1.text();
+assert(text === "456789", `slice.text() = ${JSON.stringify(text)}`);
+
+/* 5) createObjectURL / revoke パッチ */
+const patched = URL.createObjectURL(f);
+assert(patched.startsWith("https://localhost/trk-file?"), "createObjectURL → /trk-file");
+assert(URL.revokeObjectURL(patched) === undefined, "revoke(/trk-file) は no-op");
+
+/* 6) ping */
+const pong = await T.ping();
+assert(pong.ok === true && pong.server === true, "ping → server installed");
+
+/* 7) Service Worker 無効化パッチが入っていること（ソース上の宣言確認） */
+assert(/service worker disabled/.test(src), "register を reject するパッチが存在");
+assert(/evictServiceWorker/.test(src), "起動時 evict（unregister+リロード）が存在");
+
+console.log(failed ? `\n${failed} test(s) FAILED` : "\nall tests passed");
+process.exit(failed ? 1 : 0);

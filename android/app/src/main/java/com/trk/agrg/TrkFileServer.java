@@ -6,6 +6,8 @@ import android.net.Uri;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 
+import com.getcapacitor.Logger;
+
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -24,6 +26,7 @@ import java.util.Map;
  *   WebAudio（MediaElementSource）とシーク（Range）もそのまま動く
  * - file:// は https オリジンから読めない／blob は全件メモリへ載せる必要があるため却不採用
  * - shouldInterceptRequest はバックグラウンドスレッドで走るので同期 I/O してよい
+ * - M2.5: 失敗時は必ず Logger.warn に理由を残す（実機の原因切り分け用）
  */
 public final class TrkFileServer {
 
@@ -37,8 +40,16 @@ public final class TrkFileServer {
         Uri url = request.getUrl();
         if (url == null || !PATH.equals(url.getPath())) return null;
 
+        /* プリフライト（将来の CORS モード fetch 対策） */
+        if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
+            Map<String, String> h = baseHeaders();
+            h.put("Content-Length", "0");
+            return new WebResourceResponse("text/plain", "UTF-8", 204, "No Content", h,
+                new ByteArrayInputStream(new byte[0]));
+        }
+
         String target = url.getQueryParameter("u");
-        if (target == null || target.isEmpty()) return errorResponse(404);
+        if (target == null || target.isEmpty()) return errorResponse(404, "missing u param");
         String mimeParam = url.getQueryParameter("m");
 
         InputStream raw = null;
@@ -48,18 +59,18 @@ public final class TrkFileServer {
             long total;
             if ("content".equals(scheme)) {
                 AssetFileDescriptor afd = TrkFilesPlugin.openAsset(fileUri);
-                if (afd == null) return errorResponse(404);
+                if (afd == null) return errorResponse(404, "cannot open content uri: " + target);
                 raw = afd.createInputStream();
                 total = afd.getLength(); // -1 = 不明（Range なしで全文）
-                if (raw == null) return errorResponse(404);
+                if (raw == null) return errorResponse(404, "null stream: " + target);
             } else if ("file".equals(scheme)) {
                 String path = fileUri.getPath();
                 File f = new File(path == null ? "" : path);
-                if (!f.isFile()) return errorResponse(404);
+                if (!f.isFile()) return errorResponse(404, "no such file: " + target);
                 raw = new FileInputStream(f);
                 total = f.length();
             } else {
-                return errorResponse(404);
+                return errorResponse(404, "unsupported scheme: " + scheme);
             }
 
             String mime = (mimeParam != null && !mimeParam.isEmpty()) ? mimeParam : guessMime(target);
@@ -74,7 +85,8 @@ public final class TrkFileServer {
             return buildResponse(raw, total, mime, range);
         } catch (Throwable t) {
             closeQuietly(raw);
-            return errorResponse(404);
+            Logger.warn("TrkFileServer: serve failed for " + target + ": " + t);
+            return errorResponse(404, "exception: " + t);
         }
     }
 
@@ -118,9 +130,7 @@ public final class TrkFileServer {
     }
 
     private static WebResourceResponse buildResponse(InputStream raw, long total, String mime, long[] range) {
-        Map<String, String> headers = new HashMap<>();
-        headers.put("Accept-Ranges", "bytes");
-        headers.put("Cache-Control", "no-store");
+        Map<String, String> headers = baseHeaders();
         String reason = "OK";
         int status = 200;
         long start = 0;
@@ -139,25 +149,38 @@ public final class TrkFileServer {
             if (range != null && start > 0) skipFully(raw, start);
         } catch (IOException e) {
             closeQuietly(raw);
-            return errorResponse(404);
+            Logger.warn("TrkFileServer: range skip failed: " + e);
+            return errorResponse(404, "range skip failed: " + e);
         }
         if (length >= 0) data = new LimitedInputStream(raw, length);
         return new WebResourceResponse(mime, null, status, reason, headers, data);
     }
 
     private static WebResourceResponse headResponse(String mime, long total) {
-        Map<String, String> headers = new HashMap<>();
-        headers.put("Accept-Ranges", "bytes");
+        Map<String, String> headers = baseHeaders();
         if (total >= 0) headers.put("Content-Length", String.valueOf(total));
         return new WebResourceResponse(mime, null, 200, "OK", headers, new ByteArrayInputStream(new byte[0]));
     }
 
-    private static WebResourceResponse errorResponse(int status) {
-        Map<String, String> headers = new HashMap<>();
+    private static WebResourceResponse errorResponse(int status, String detail) {
+        Map<String, String> headers = baseHeaders();
         headers.put("Content-Length", "0");
         String reason = status == 404 ? "Not Found" : "Error";
+        Logger.warn("TrkFileServer: " + status + " (" + detail + ")");
         return new WebResourceResponse("text/plain", "UTF-8", status, reason, headers,
             new ByteArrayInputStream(new byte[0]));
+    }
+
+    /** 共通ヘッダ（同オリジンだが念のため CORS 系も付ける＝将来の CORS fetch / WebAudio 対策） */
+    private static Map<String, String> baseHeaders() {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Accept-Ranges", "bytes");
+        headers.put("Cache-Control", "no-store");
+        headers.put("Access-Control-Allow-Origin", "*");
+        headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+        headers.put("Access-Control-Allow-Headers", "Range, Content-Type");
+        headers.put("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges");
+        return headers;
     }
 
     private static String guessMime(String target) {

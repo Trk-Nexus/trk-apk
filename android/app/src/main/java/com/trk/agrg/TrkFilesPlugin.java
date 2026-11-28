@@ -81,14 +81,52 @@ public class TrkFilesPlugin extends Plugin {
     public void load() {
         try {
             sResolver = getContext().getContentResolver();
-            Bridge bridge = getBridge();
-            if (bridge != null) {
-                bridge.setWebViewClient(new TrkFileWebViewClient(bridge));
-                Logger.info("TrkFiles: local file server installed");
-            }
+            installFileServer();
         } catch (Throwable t) {
             Logger.warn("TrkFiles: load failed: " + t.getMessage());
         }
+    }
+
+    /** 自前の /trk-file 配信クライアントを（再）設置する。何度呼ばれても安全（多重設置しない）。 */
+    private void installFileServer() {
+        try {
+            Bridge bridge = getBridge();
+            if (bridge == null) return;
+            if (bridge.getWebViewClient() instanceof TrkFileWebViewClient) return;
+            bridge.setWebViewClient(new TrkFileWebViewClient(bridge));
+            Logger.info("TrkFiles: local file server installed");
+        } catch (Throwable t) {
+            Logger.warn("TrkFiles: installFileServer failed: " + t.getMessage());
+        }
+    }
+
+    private boolean isFileServerInstalled() {
+        try {
+            Bridge bridge = getBridge();
+            return bridge != null && bridge.getWebViewClient() instanceof TrkFileWebViewClient;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** M2.5: 起動時に JS から呼ばれ、配信クライアントの（再）設置と状態報告を行う。 */
+    @PluginMethod
+    public void installFileServer(PluginCall call) {
+        installFileServer();
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("server", isFileServerInstalled());
+        call.resolve(ret);
+    }
+
+    /** M2.5: 診断用 ping（配信クライアントの有無を JS から確認できる）。 */
+    @PluginMethod
+    public void ping(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("server", isFileServerInstalled());
+        ret.put("resolver", sResolver != null);
+        call.resolve(ret);
     }
 
     /* ---------------- 全ファイルアクセス（サイドロード段） ---------------- */

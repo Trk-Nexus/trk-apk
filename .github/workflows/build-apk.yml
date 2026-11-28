@@ -39,6 +39,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Bridge unit tests（M2.5 回帰：MIME補完・遅延slice・SW無効化）
+        run: node tools/test-native-bridge.mjs
+
       - name: Stage mobile-web（上流ステージング＋オーバーレイ）と cap sync
         run: npm run cap:sync
 
