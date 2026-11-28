@@ -85,7 +85,7 @@ jobs:
             echo "PHASE=clone+build ffmpeg"
             cd jni
             if [ ! -d ffmpeg/.git ]; then
-              git clone --depth1 --branch release/6.0 https://github.com/FFmpeg/FFmpeg.git ffmpeg
+              git clone --depth 1 --branch release/6.0 https://github.com/FFmpeg/FFmpeg.git ffmpeg
             fi
             cd ..
             ./jni/build_ffmpeg.sh "${FFMPEG_MODULE_PATH}" "${NDK_PATH}" linux-x86_64 24 \
@@ -93,7 +93,7 @@ jobs:
           else
             echo "PHASE=using cached android-libs"
             if [ ! -d jni/ffmpeg/.git ]; then
-              git clone --depth1 --branch release/6.0 https://github.com/FFmpeg/FFmpeg.git jni/ffmpeg
+              git clone --depth 1 --branch release/6.0 https://github.com/FFmpeg/FFmpeg.git jni/ffmpeg
             fi
           fi
           test -f jni/ffmpeg/android-libs/arm64-v8a/libavcodec.a
