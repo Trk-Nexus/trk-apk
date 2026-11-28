@@ -79,7 +79,7 @@ public final class TrkFileServer {
     }
 
     private static String headerIgnoreCase(WebResourceRequest request, String name) {
-        Map<String, String> headers = request.getHeaders();
+        Map<String, String> headers = request.getRequestHeaders();
         if (headers == null) return null;
         for (Map.Entry<String, String> e : headers.entrySet()) {
             if (e.getKey() != null && e.getKey().equalsIgnoreCase(name)) return e.getValue();

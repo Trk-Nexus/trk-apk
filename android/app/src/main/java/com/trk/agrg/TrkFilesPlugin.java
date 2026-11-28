@@ -3,6 +3,7 @@ package com.trk.agrg;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
@@ -86,7 +87,7 @@ public class TrkFilesPlugin extends Plugin {
                 Logger.info("TrkFiles: local file server installed");
             }
         } catch (Throwable t) {
-            Logger.warn("TrkFiles: load failed: " + t.getMessage(), t);
+            Logger.warn("TrkFiles: load failed: " + t.getMessage());
         }
     }
 
@@ -255,7 +256,7 @@ public class TrkFilesPlugin extends Plugin {
             arr.put(o);
             writeFolderPrefs(arr);
         } catch (Throwable t) {
-            Logger.warn("TrkFiles: saveFolder failed", t);
+            Logger.warn("TrkFiles: saveFolder failed: " + t.getMessage());
         }
     }
 
