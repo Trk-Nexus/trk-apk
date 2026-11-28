@@ -62,7 +62,14 @@
     **.mp4/.webm/.mov が素通し**だった → APK が `ingestFolder` を包んで `video:true` を補完
     （行の 🎬 表示・字幕読み込み `subsAllowed`・動画扱いが有効になる）
   - テスト **91/91**（section15: 再生形式の保存/切替/不正値/バックエンド同期・markMvSongs の安全動作）
+    ＋ Patch C 追従の4件を追加し、現在は **135 件**（`tools/test-native-bridge.mjs`）
 
+- ✅ **Patch C 追従（2026-11-28）**: 上流 PR #105 の「`NotSupportedError` の曲だけを次へスキップ」に合わせ、
+  **変換中（b）の `play()` は変換完了で解決する Promise を返す**ようにした。
+  以前は変換中に `<audio>`（元ファイル）の `play()` が `NotSupportedError` を返し、上流が
+  「再生できない曲」と判断して**変換が終わる前に次の曲へ飛んでいた**（最大10曲＝キュー全滅）。
+  失敗時は解決して上流の `error` に 1 回だけ渡す（`NotAllowedError`/`AbortError` を曲のせいに
+  しない上流の方針と同じ扱い）。詳細は [`PATCH-C-FOLLOWUP.md`](PATCH-C-FOLLOWUP.md)。
 - ⬜ P4（任意）
 
 **P2 既知の制限（native バックエンド有効時・P3/P4 で扱う）**

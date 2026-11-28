@@ -911,6 +911,11 @@
         if (!p) { nativeToWebFallback(v); return o.play ? o.play.call(v) : Promise.resolve(); }
         return Promise.resolve(p.play({})).then(() => undefined);
       }
+      /* 2026-11-28（上流 Patch C 追従）：形式非対応で変換中（b）は、変換後の WAV を
+         鳴らす Promise を返す。ここで素の play() を呼ぶと、まだ元ファイルが入っている
+         <audio> が NotSupportedError を返し、上流の stepMedia が「再生できない曲」と
+         みなして変換の完了前に次の曲へ飛んでしまう（最大10曲のスキップ）。 */
+      if (fb.converting && fb.waitPlay) return fb.waitPlay();
       return o.play ? o.play.call(v) : Promise.resolve();
     };
     v.pause = function () {
@@ -1252,17 +1257,31 @@
     try { console.info("[trk-apk]", text); } catch (_) { /* noop */ }
   }
 
-  const fb = { src: "", tried: false, token: 0, converting: false };
+  const fb = { src: "", tried: false, token: 0, converting: false, waitPlay: null, waitResolve: null };
   function noteNewSrc(src) {
     /* 同じ曲をもう一度読み込むときも「新しい読み込み」（2回目は変換済みの一時保存がすぐ使われる） */
     fb.src = src;
     fb.tried = false;
     fb.token++;
+    clearWaitPlay();
     if (fb.converting) {
       fb.converting = false;
       hideConvert();
       try { const p = trkPlayerPlugin(); p && typeof p.cancelTranscode === "function" && Promise.resolve(p.cancelTranscode({})).catch(() => {}); } catch (_) { /* noop */ }
     }
+  }
+
+  /* 変換待ちの play() を解く（成功＝resolve／失敗＝上流の error に任せるので resolve）。
+     どちらも「曲のせいで失敗した」扱いにはしない（Patch C の NotAllowedError/AbortError と同じ扱い）。 */
+  function setWaitPlay() {
+    clearWaitPlay();
+    fb.waitPlay = () => new Promise(resolve => { fb.waitResolve = resolve; });
+  }
+  function clearWaitPlay() {
+    fb.waitPlay = null;
+    const r = fb.waitResolve;
+    fb.waitResolve = null;
+    if (r) { try { r(); } catch (_) { /* noop */ } }
   }
 
   function onWebMediaError(v, e) {
@@ -1318,6 +1337,7 @@
       } catch (_) { transcodeListenerOn = false; }
     }
     fb.converting = true;
+    setWaitPlay();          /* 変換中の play() は完了まで“曲の失敗”にしない（上流 Patch C の自動スキップ対策） */
     showConvert(0);
     Promise.resolve(p.transcode({ uri, mime: srcMimeOf(src) })).then(res => {
       if (token !== fb.token || fb.src !== src) return;   /* 変換中に別の曲へ移った */
@@ -1329,14 +1349,18 @@
       try { if (o.load) o.load.call(v); } catch (_) { /* noop */ }
       if (!(res && res.cached)) notify("🔄 この形式は変換して再生しています（エフェクトも使えます）");
       clearFalseWarning(token);
+      clearWaitPlay();
     }).catch(err => {
       if (token !== fb.token || fb.src !== src) return;
       fb.converting = false;
       hideConvert();
+      const waited = !!fb.waitPlay;       /* 変換中の play() を待っているか（ネイティブへ切り替えるなら鳴らし直す） */
+      clearWaitPlay();
       const code = err && (err.code || err.message);
       if (playerMode && (code === "too_long" || code === "too_large") && trkPlayerPlugin()) {
         notify("⏱ 長い曲なので、ネイティブで再生します（この曲だけエフェクトなし）");
         startNativeFallback(v, src, uri);
+        if (waited) { try { v.play(); } catch (_) { /* noop */ } }
         return;
       }
       fire(v, "error");                                   /* 上流が理由を出し、プレイヤーは自動で次へ */
