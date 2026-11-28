@@ -1,0 +1,98 @@
+# Media3 移行設計 — プレイヤーモードの音声を ExoPlayer へ（M3 内・2026-11-28 決定）
+
+> 決定（ask #4）: **M3 のうちにはじめる**。レビュー推奨の分割構成を採用する。
+> プレイヤーモードの音声出力・デコードを Media3（ExoPlayer）へ、
+> ゲーム・効果・スペクトラムは WebView のまま（レビュー「真ん中の実装」案）。
+
+## 1. なぜ移行するか
+
+| 問題（レビュー原因6ほか） | WebView `<audio>` | Media3 |
+|---|---|---|
+| ALAC .m4a / AC3 .mkv / MPEG-2 .mpg / ProRes .mov が再生できない | デコーダが端末/WebView依存で欠ける | **Media3 がソフトデコーダ内蔵**（libavif/exoplayer コードック依存。必要なら `media3-exoplayer-decoder-ffmpeg` 等を追加検討） |
+| 大ファイル（32MB超）のデコード・解析 | WebView メモリ制限 | ネイティブ側でストリーミング（ContentResolver 直読み） |
+| バックグラウンド/通知との一体感 | 音声が WebView に閉じる | MediaSession がプレイヤーそのもの（M3 の中継が不要に） |
+| バッテリー | WebView コードック＋JS グラフ | ネイティブデコードは省電力 |
+
+**触らないもの（現状維持）**: ゲーム（タタコン処理・同時再生）、効果（reverb/EQ）、
+スペクトラム表示、逆再生（WebAudio デコード）、動画プレイヤー（`<video>` 系は別系譜）。
+
+## 2. 現状の接続点（調査済み・行番号は upstream `02d5fd3`）
+
+| 場所 | 内容 |
+|---|---|
+| `js/media-player-mode.js:1025` | `document.createElement("audio")` — プレイヤーの音源要素（`el`/`v`） |
+| `js/media-player-mode.js:1159` | `v.play()` — 再生開始（以降 `updateMediaSession()` が随時呼ばれる） |
+| `js/media-player-mode.js:1210,1239` | `updateMediaSession()` — `navigator.mediaSession` へ状態反映（**M3 ブリッジのシムが受ける**） |
+| `js/fx-dock.js:325` | `navigator.mediaSession` を load 時にキャプチャ（ブリッジ注入がそれより前＝M3 で解決済み） |
+| `js/fx.js:705` | `createMediaElementSource(el)` — 音源を WebAudio グラフへ（効果・スペクトラム） |
+| `apk/js/native-bridge.js` | M3 シム（`TrkMedia.setState` / `TrkMediaDispatch`）＋ M2.6 の fetch 配信 |
+| `android/.../TrkMediaService.java` | プラットフォーム MediaSession・通知・オーディオフォーカス・WakeLock（**本移行で ExoPlayer を直接司会させる**） |
+
+## 3. アーキテクチャ（分割案）
+
+```
+【プレイヤーモード】                     【ゲーム／効果】
+ media-player-mode.js                     game.js / fx.js / spectrum.js
+      │  (① 音源要素の差し替え)                 │
+      ▼                                       ▼
+ TrkAudioProxy（ブリッジが createElement("audio") を差し替え）   <audio>/<video> 従来どおり
+      │  play/pause/seek/currentTime/ended/error イベント          │
+      ▼                                                           ▼
+ TrkPlayer（android.media3 ExoPlayer）                      WebView WebAudio（効果・Spectrum）
+      │ content:// を ContentResolver 直読み（256MB も不要・Range も不要）
+      ├─→ AudioFocus / WakeLock / 通知 / ロック画面（TrkMediaService と一体化）
+      └─→ 位置・状態をポーリング/イベントで JS へ（updateMediaSession は継続）
+```
+
+### ブリッジ側の差し替え方針（上流ファイルは一切修正しない）
+
+1. `document.createElement("audio")` をブリッジがラップ：
+   プレイヤーモードが作る要素だけ `TrkAudioProxy` を返す
+   （判定: `TrkNative.playerBackend` が `native` のとき。ゲーム側は素通し）。
+2. プロキシは `HTMLMediaElement` 相当の最小APIを実装:
+   `play/pause/load`・`currentTime`・`duration`・`paused`・`ended`・`src`・
+   `addEventListener(timeupdate/ended/error/play/pause/loadedmetadata)`。
+   実体は native `TrkPlayer`（ Capacitor プラグイン `TrkPlayer` ）へ委譲し、
+   位置は ~250ms ポーリングで `timeupdate` を擬似発火（描画・バーは維持）。
+3. `createMediaElementSource` はプロキシに対して呼ばれるので、
+   **プロキシでは WebAudio グラフへ繋がない**（音はネイティブから出るため）。
+   `fx.js` 側は無改変（呼び出しが失敗しないようブリッジで空実装に丸める）。
+4. `navigator.mediaSession` シムは維持。違いは「ハンドラを JS の `v.*` ではなく
+   `TrkPlayer` へ直接届ける」よう `TrkMediaDispatch` の経路を分岐
+   （UI との二重管理を避けるため、再生状態の真実は常に native）。
+
+## 4. 既知のトレードオフ（レビューの論点）
+
+| 論点 | 初期方針 | 将来 |
+|---|---|---|
+| プレイヤーの効果・スペクトラム | **プレイヤーモードでは無効**（音が WebView を通らないため）。ゲームの効果は従来どおり | 必要なら (a) ExoPlayer → WebView へ取り込み（遅延増）or (b) ネイティブ FX を検討。**実機で必要性を確認してから** |
+| gapless・クロスフェード（既定OFF） | native バックエンド時は**無効**（単一 ExoPlayer のため） | フェーズ2で ExoPlayer を2台（crossfade=2 player、gapless=queue） |
+| 動画プレイヤー | **WebView のまま**（`<video>` 系・字幕・壁紙は別系譜として温存） | 需要確認後に動画のみ media3 の別経路 |
+| 逆再生 | WebAudio デコードの従来経路を維持（音源は element前提 → native バックエンド時は無効化し「映像のみ」等は従来どおり） | native 逆再生は対象外 |
+| コーデック（原因6） | Media3 で大半が解消するが、**端末依存は実機リストで確認**（ALAC/AC3/MPEG-2/ProRes の実機再生） | 不足時 `media3-exoplayer-decoder-*` 追加 |
+
+## 5. フェーズ（各フェーズ = 1 PR、CI 緑 → 次へ）
+
+- **P1 — native プレイヤー（土台）**
+  - 依存: `androidx.media3:media3-exoplayer` / `media3-session`（`androidx.media` は不使用＝過去の事故参照）
+  - `TrkPlayerPlugin`（play/pause/seek/toUri 読込/状态取得）＋ `TrkPlayerService`（Media3 の `MediaSession` を M3 の TrkMediaService と統合 or差し替え）
+  - `content://` を `ContentResolver` データソースで直読み。通知・フォーカス・WakeLock は M3 実装を踏襲
+  - ブリッジ API: `TrkPlayer.*` + `TrkNative.playerBackend`（既定 `web`、切替は設定ではなく実験フラグ）
+  - テスト: ブリッジの API 存在・イベントディスパッチ（Node）、Java は CI
+- **P2 — プレイヤーモードの切替**
+  - `document.createElement("audio")` ラップ＋`TrkAudioProxy`（§3）
+  - `TrkMediaDispatch` の分岐（native 真実）、`updateMediaSession` 維持確認
+  - フラグ ON/OFF 双方で既存46テストが绿を維持
+- **P3 — 実機検証（原因6 と併走）**
+  - ALAC/AC3/MPEG-2/ProRes の再生、通知/ロック画面、バックグラウンド、画面オフ、
+    効果なし運用が許容か（ユーザー確認）、gapless/crossfade 無効時の挙動
+- **P4 — フェーズ2（任意）**: 効果の取り込み方針決定、2プレイヤー crossfade、
+  コーデックデコーダ追加の要否
+
+## 6. リスク登録
+
+- **WebAudio グラフとの分岐漏れ**（fx.js:705 がプロキシに呼ばれることを検証テストで固定）
+- **位置同期の滑らかさ**（250ms ポーリング → スライダー詰まりは `seekto` 時の強制同期で吸収）
+- **二重出力**（プロキシ化漏れで element と ExoPlayer が同時に鳴る → `play()` 直前に element を `muted` 化する保険を P2 に組む）
+- **Media3 バージョン**（compileSdk 36 / AGP 8.13 で安定する最新 stable を採用、AndroidX media とは無関係）
+- M3 のプラットフォーム MediaSession 実装（ゼロ依存）と Media3 MediaSession の**重複統合**を P1 で整理
