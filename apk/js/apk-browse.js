@@ -24,6 +24,8 @@
   const K_SORT = "trk_apk_browse_sort";
   const K_DIR = "trk_apk_browse_dir";
   const K_KIND = "trk_apk_browse_kind";
+  const K_DEEP = "trk_apk_browse_deep";       /* 「下の階層まで検索」を既定にするか */
+  const K_HISTORY = "trk_apk_browse_history"; /* 検索履歴（新しい順・最大 12 件） */
 
   const readLS = (k, dflt) => { try { const v = localStorage.getItem(k); return v == null ? dflt : v; } catch (_) { return dflt; } };
   const writeLS = (k, v) => { try { localStorage.setItem(k, String(v)); } catch (_) { /* noop */ } };
@@ -69,6 +71,10 @@
   const library = () => {
     try { return (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.TrkLibrary) || null; } catch (_) { return null; }
   };
+  /* ネイティブ呼び出しは必ずここを通す（診断・テストで「何を何回呼んだか」を見られる） */
+  const nav = { listDir: 0, listRoots: 0 };
+  function callListDir(lib, path) { nav.listDir++; return lib.listDir({ path }); }
+  function callListRoots(lib) { nav.listRoots++; return lib.listRoots({}); }
   const fmtSize = bytes => {
     const n = Number(bytes) || 0;
     if (n <= 0) return "";
@@ -104,6 +110,9 @@
   let skinId = readLS(K_SKIN, "night");
   if (!SKIN_IDS().includes(skinId)) skinId = "night";
 
+  const skinWatchers = new Set();
+  function notifySkin(id) { for (const fn of skinWatchers) { try { fn(id); } catch (_) { /* noop */ } } }
+
   function applySkin(id, opts) {
     if (SKIN_IDS().includes(id)) { skinId = id; writeLS(K_SKIN, id); }
     const skin = skinById(skinId);
@@ -118,6 +127,7 @@
       }
       syncSkinPicker();
     } catch (_) { /* noop */ }
+    notifySkin(skin.id);
     if (opts && opts.announce) toast(`🎨 見た目を「${skin.name}」にしました`);
     return skin.id;
   }
@@ -154,6 +164,41 @@
     return { key: ["name", "date", "size", "kind"].includes(key) ? key : "name", dir };
   }
   const sortSpec = (key, dir) => `${key}-${dir === "desc" ? "desc" : "asc"}`;
+
+  /* ---------------- 検索履歴 ----------------
+     「さっき探した名前」を残しておくと、Download のようなフォルダーで楽になる。
+     保存は APK 専用の localStorage（上流の設定には触れない）。 */
+  const HISTORY_MAX = 12;
+  let history = [];
+  try {
+    const raw = readLS(K_HISTORY, "[]");
+    const arr = JSON.parse(raw);
+    if (Array.isArray(arr)) history = arr.filter(x => typeof x === "string" && x.trim()).slice(0, HISTORY_MAX);
+  } catch (_) { history = []; }
+
+  function rememberQuery(q) {
+    const word = String(q || "").trim();
+    /* 日本語は 1 文字（「曲」「花」）でも意味があるので覚える。英数字は 2 文字から
+       （1 文字は打ち間違い・誤爆が多い）。 */
+    const cjk = /[\u3000-\u9fff\uff00-\uffef]/.test(word);
+    if (word.length < (cjk ? 1 : 2)) return history.slice();
+    history = [word].concat(history.filter(x => x !== word)).slice(0, HISTORY_MAX);
+    writeLS(K_HISTORY, JSON.stringify(history));
+    renderHistory();
+    return history.slice();
+  }
+  function forgetQuery(q) {
+    history = history.filter(x => x !== q);
+    writeLS(K_HISTORY, JSON.stringify(history));
+    renderHistory();
+    return history.slice();
+  }
+  function clearHistory() {
+    history = [];
+    writeLS(K_HISTORY, "[]");
+    renderHistory();
+    return [];
+  }
 
   /* 日本語の名前を自然な順で（"曲2" < "曲10"）。localeCompare が無い環境でも落ちない。 */
   function compareName(a, b) {
@@ -199,7 +244,11 @@
     sortSeg: null, kindSeg: null, skinSeg: null, statusNode: null, footBtn: null,
     roots: [], stack: [], entries: [], path: "", title: "ファイルを見る",
     query: "", sort: readLS(K_SORT, "name-asc"), kind: readLS(K_KIND, "all"),
-    selected: [], selectMode: false, loading: false, deep: false
+    selected: [], selectMode: false, loading: false,
+    deep: readLS(K_DEEP, "0") === "1",       /* 「下の階層まで」検索が既定か */
+    deepQuery: "", deepBusy: false, deepFiles: [],      /* 下の階層まで検索した結果 */
+    deepScanned: 0, deepTotal: 0, deepDir: "",          /* 進捗（探索したフォルダー数） */
+    historyOpen: false
   };
   if (!["all"].concat(KINDS.map(k => k.id)).includes(state.kind)) state.kind = "all";
 
@@ -240,14 +289,44 @@
     state.searchNode.className = "trkBrowseSearchInput";
     state.searchNode.placeholder = "このフォルダーで検索";
     state.searchNode.setAttribute("aria-label", "ファイル名で検索");
-    state.searchNode.addEventListener("input", () => { state.query = state.searchNode.value || ""; render(); });
+    state.searchNode.addEventListener("input", () => {
+      state.query = state.searchNode.value || "";
+      state.deepFiles = []; state.deepQuery = "";     /* 打ち替えたら、下の階層の結果は捨てる */
+      render();
+    });
+    state.searchNode.addEventListener("keydown", e => {
+      if (e.key === "Enter") { e.preventDefault(); runSearch(state.query, { deep: state.deep }); }
+    });
+    state.searchNode.addEventListener("focus", () => { showHistory(true); });
     searchWrap.append(state.searchNode);
     const clearBtn = el("button", "trkBrowseSearchClear", "✕");
     clearBtn.type = "button";
     clearBtn.setAttribute("aria-label", "検索を消す");
-    clearBtn.addEventListener("click", () => { state.query = ""; state.searchNode.value = ""; render(); });
+    clearBtn.addEventListener("click", () => {
+      state.query = ""; state.searchNode.value = "";
+      state.deepFiles = []; state.deepQuery = ""; showHistory(false); render();
+    });
     searchWrap.append(clearBtn);
+    /* 🔽 「下の階層まで検索」— このフォルダーの下も探す（既定は設定で決める） */
+    const deepBtn = el("button", "trkBrowseDeepBtn", "🔽 下も");
+    deepBtn.type = "button";
+    deepBtn.id = "trkBrowseDeepBtn";
+    deepBtn.title = "このフォルダーの下の階層まで探す";
+    deepBtn.addEventListener("click", () => {
+      state.deep = !state.deep;
+      writeLS(K_DEEP, state.deep ? "1" : "0");
+      syncDeepPicker();
+      if (state.query) runSearch(state.query, { deep: state.deep });
+      if (state.deep) toast("🔽 下の階層まで探します（フォルダーが多いと時間がかかります）");
+    });
+    searchWrap.append(deepBtn);
     tools.append(searchWrap);
+
+    /* 履歴（検索欄の下に、折りたたみで出す） */
+    state.historyWrap = el("div", "trkBrowseHistory");
+    state.historyWrap.hidden = true;
+    state.historyWrap.id = "trkBrowseHistory";
+    tools.append(state.historyWrap);
 
     const sortRow = el("div", "trkBrowseChips");
     state.sortSeg = el("div", "seg trkBrowseSeg");
@@ -292,6 +371,7 @@
 
     /* 3段目：一覧 */
     state.listNode = el("div", "trkBrowseList");
+    state.listNode.id = "trkBrowseList";           /* 診断・テストから一覧を引くため */
     state.listNode.setAttribute("role", "list");
     state.statusNode = el("div", "trkBrowseStatus", "");
     state.statusNode.setAttribute("role", "status");
@@ -353,7 +433,13 @@
     wrap.addEventListener("keydown", e => {
       if (e.key !== "Escape") return;
       e.preventDefault();
-      if (state.query) { state.query = ""; if (state.searchNode) state.searchNode.value = ""; render(); return; }
+      if (state.deepBusy) { cancelDeep(); return; }
+      if (state.historyOpen) { showHistory(false); return; }
+      if (state.query) {
+        state.query = ""; if (state.searchNode) state.searchNode.value = "";
+        state.deepFiles = []; state.deepQuery = "";
+        render(); return;
+      }
       goUp();
     });
     document.body.append(wrap);
@@ -418,6 +504,121 @@
     } catch (_) { /* noop */ }
   }
 
+  /* ---------------- 下の階層まで検索 ----------------
+     「開いているフォルダーの中だけ」では足りないとき（Download に散らばった曲など）に、
+     下のフォルダーを順に辿って名前で探す。数が多いと時間がかかるので、
+     ・結果はキャンセル可能（state.deepToken が変わったら止める）
+     ・進捗（探索したフォルダー数と見つけた件数）を出す
+     ・最大 8 階層 / 3000 ファイル まで（ネイティブ側と同じ上限） */
+  const DEEP_MAX_FILES = 3000;
+  const DEEP_MAX_DIRS = 400;
+
+  async function runSearch(query, opts) {
+    const word = String(query || "").trim();
+    if (!word) { state.query = ""; showHistory(true); render(); return; }
+    state.query = word;
+    if (state.searchNode && state.searchNode.value !== word) state.searchNode.value = word;
+    rememberQuery(word);
+    showHistory(false);
+    if (!(opts && opts.deep)) { state.deepFiles = []; state.deepQuery = ""; render(); return; }
+
+    const lib = library();
+    if (!lib || typeof lib.listDir !== "function") { render(); return; }
+    const token = (state.deepToken || 0) + 1;
+    state.deepToken = token;
+    state.deepBusy = true; state.deepFiles = []; state.deepQuery = word;
+    state.deepScanned = 0; state.deepTotal = 0; state.deepDir = "";
+    render();
+    const lower = word.toLowerCase();
+    const found = [];
+    let dirs = 0;
+    const walk = async path => {
+      if (token !== state.deepToken) return;                    /* 新しい検索が始まった */
+      if (dirs >= DEEP_MAX_DIRS || found.length >= DEEP_MAX_FILES) return;
+      let res;
+      try { res = await callListDir(lib, path); } catch (_) { return; }
+      dirs++;
+      state.deepScanned = dirs; state.deepDir = path;
+      for (const f of (res.files || [])) {
+        if (!String(f.name || "").toLowerCase().includes(lower)) continue;
+        if (state.kind !== "all" && kindOf(f.name) !== state.kind) continue;
+        found.push({ kind: "file", ...f, dir: path });
+        if (found.length >= DEEP_MAX_FILES) break;
+      }
+      renderDeepProgress();
+      for (const d of (res.dirs || [])) {
+        if (token !== state.deepToken) return;
+        await walk(d.path);
+      }
+    };
+    await walk(state.path);
+    if (token !== state.deepToken) return;
+    state.deepBusy = false;
+    state.deepFiles = found.sort((a, b) => compareName(a.name, b.name));
+    render();
+    if (!found.length) toast(`🔽 下の階層には「${word}」が見つかりませんでした`);
+    else toast(`🔽 下の階層で ${found.length}件 見つかりました`);
+  }
+
+  function cancelDeep() {
+    if (!state.deepBusy) return false;
+    state.deepToken = (state.deepToken || 0) + 1;    /* walk は次のフォルダーで止まる */
+    state.deepBusy = false;
+    render();
+    return true;
+  }
+
+  function renderDeepProgress() {
+    if (!state.deepBusy) return;
+    /* 一覧は描き直さず、進捗の 1 行だけ更新する（スクロール位置が飛ばない） */
+    setStatus(`🔽 ${state.deepScanned}フォルダーを探しました（${(state.deepDir || "").split("/").pop() || "…"}）`);
+  }
+
+  /* ---------------- 検索履歴の表示 ---------------- */
+  function showHistory(on) {
+    state.historyOpen = !!on;
+    if (!state.historyWrap) return;
+    state.historyWrap.hidden = !on || !history.length;
+    if (on) renderHistory();
+  }
+
+  function renderHistory() {
+    const wrap = state.historyWrap;
+    if (!wrap) return;
+    wrap.textContent = "";
+    if (!history.length) { wrap.hidden = true; return; }
+    wrap.hidden = !state.historyOpen;
+    const head = el("div", "trkBrowseHistoryHead");
+    head.append(el("span", "trkBrowseHistoryTitle", "🕘 最近の検索"));
+    const clearBtn = el("button", "trkBrowseHistoryClear", "消す");
+    clearBtn.type = "button";
+    clearBtn.addEventListener("click", () => { clearHistory(); toast("検索履歴を消しました"); });
+    head.append(clearBtn);
+    wrap.append(head);
+    for (const word of history) {
+      const row = el("div", "trkBrowseHistoryRow");
+      const b = el("button", "trkBrowseHistoryItem", word);
+      b.type = "button";
+      b.addEventListener("click", () => { runSearch(word, { deep: state.deep }); });
+      const del = el("button", "trkBrowseHistoryDel", "✕");
+      del.type = "button";
+      del.setAttribute("aria-label", `「${word}」を履歴から消す`);
+      del.addEventListener("click", () => { forgetQuery(word); });
+      row.append(b, del);
+      wrap.append(row);
+    }
+  }
+
+  function syncDeepPicker() {
+    try {
+      const b = document.getElementById("trkBrowseDeepBtn");
+      if (!b) return;
+      b.classList.toggle("selected", state.deep);
+      b.setAttribute("aria-pressed", String(state.deep));
+      b.textContent = state.deep ? "🔽 下も探す" : "🔽 下も";
+    } catch (_) { /* noop */ }
+  }
+
   /* ---------------- 一覧の描画 ---------------- */
   function render() {
     if (!state.listNode) return;
@@ -435,28 +636,59 @@
       state.loadBtn.disabled = !state.selected.length;
     }
     state.listNode.textContent = "";
+    syncDeepPicker();
+    const list2 = state.listNode;              /* 描画の途中で作り直されても、同じ一覧へ足す */
+    const append = (...nodes) => { for (const n of nodes) list2.append(n); };
 
-    if (state.loading) { state.listNode.append(el("div", "trkBrowseNote", "📂 読み込み中…")); return; }
-    if (!state.entries.length) {
-      state.listNode.append(el("div", "trkBrowseNote", state.query ? "見つかりませんでした" : "このフォルダーは空です"));
+    if (state.loading) { append(el("div", "trkBrowseNote", "📂 読み込み中…")); return; }
+    if (!state.entries.length && !state.deepBusy && !state.deepFiles.length) {
+      append(el("div", "trkBrowseNote", state.query ? "見つかりませんでした" : "このフォルダーは空です"));
       setStatus("");
       return;
     }
     const view = applyView(state.entries, { query: state.query, sort: state.sort, kind: state.kind });
-    if (!view.dirs.length && !view.files.length) {
-      state.listNode.append(el("div", "trkBrowseNote", state.query ? "見つかりませんでした" : "この種類のファイルはありません"));
+    if (!view.dirs.length && !view.files.length && !state.deepBusy && !state.deepFiles.length) {
+      append(el("div", "trkBrowseNote", state.query ? "見つかりませんでした" : "この種類のファイルはありません"));
     }
-    for (const d of view.dirs) state.listNode.append(rowFor(d));
-    for (const f of view.files) state.listNode.append(rowFor(f));
+    for (const d of view.dirs) append(rowFor(d));
+    for (const f of view.files) append(rowFor(f));
+
+    /* 下の階層まで検索した結果（このフォルダーで見つかった分とは別に、まとめて出す） */
+    if (state.deepBusy || state.deepFiles.length) {
+      const head = el("div", "trkBrowseDeepHead");
+      head.append(el("span", "trkBrowseDeepTitle",
+        state.deepBusy
+          ? `🔽 下の階層を探しています…（${state.deepScanned}フォルダー）`
+          : `🔽 下の階層の結果（${state.deepFiles.length}件）`));
+      if (state.deepBusy) {
+        const stop = el("button", "trkBrowseDeepStop", "やめる");
+        stop.type = "button";
+        stop.addEventListener("click", () => { cancelDeep(); });
+        head.append(stop);
+      }
+      append(head);
+      /* 下の階層の結果も「同じ並べ替え・絞り込み」で見せる（フォルダーは出さない） */
+      const deepView = applyView(state.deepFiles.map(f => ({ kind: "file", ...f })),
+        { sort: state.sort, kind: state.kind });
+      for (const f of deepView.files) {
+        const original = state.deepFiles.find(x => x.uri === f.uri) || f;
+        append(rowFor({ ...f, dir: original.dir }, { showDir: true }));
+      }
+      if (state.deepBusy && !deepView.files.length) {
+        append(el("div", "trkBrowseNote", "まだ見つかっていません（探し続けています）"));
+      }
+    }
+
     const bits = [];
     bits.push(`📁 ${view.dirs.length}／📄 ${view.files.length}`);
     if (view.hidden) bits.push(`（絞り込みで ${view.hidden}件 非表示）`);
+    if (state.deepFiles.length) bits.push(`🔽 下に ${state.deepFiles.length}件`);
     if (state.truncated) bits.push("・多すぎるため途中まで");
     setStatus(bits.join(" "));
   }
   function setStatus(text) { if (state.statusNode) state.statusNode.textContent = text || ""; }
 
-  function rowFor(entry) {
+  function rowFor(entry, opts) {
     const isDir = entry.kind === "dir";
     const row = el("button", "trkBrowseRow");
     row.type = "button";
@@ -466,11 +698,18 @@
 
     const icon = el("span", "trkBrowseIcon", isDir ? "📁" : iconOf(entry.name));
     const name = el("span", "trkBrowseName", entry.name);
+    const metaText = opts && opts.showDir && entry.dir
+      ? entry.dir.replace(/^.*\/(storage\/emulated\/0|storage\/[^/]+)\//, "") || entry.dir
+      : "";
     const meta = el("span", "trkBrowseMeta", isDir
       ? (entry.count === "" || entry.count == null ? "" : `${entry.count} 項目`)
-      : [fmtSize(entry.size), extOf(entry.name).toUpperCase()].filter(Boolean).join(" · "));
+      : [fmtSize(entry.size), extOf(entry.name).toUpperCase(), metaText].filter(Boolean).join(" · "));
     row.append(icon, name, meta);
 
+    if (opts && opts.showDir && entry.dir) {
+      /* 下の階層の結果：まず「その場所」を開けるようにする（見つけた場所を確かめたい） */
+      row.title = `📁 ${entry.dir}`;
+    }
     if (state.selectMode && entry.uri) {
       const box = el("span", "trkBrowseCheck", state.selected.includes(entry.uri) ? "☑" : "☐");
       row.append(box);
@@ -497,7 +736,9 @@
     state.node.hidden = false;
     document.body.classList.add("trkBrowseOpen");
     applySkin(skinId, {});
-    if ((opts && opts.search) && state.searchNode) { state.searchNode.focus(); }
+    syncDeepPicker();
+    showHistory(false);
+    if ((opts && opts.search) && state.searchNode) state.searchNode.focus();
 
     /* 前回開いていたフォルダーがあれば、そこから開き直す（設定で覚える） */
     const remember = opts && opts.remember ? String(opts.remember) : readLS(K_DIR, "");
@@ -518,7 +759,7 @@
       : "内部メモリ・SD カード";
     render();
     try {
-      const res = await lib.listRoots({});
+      const res = await callListRoots(lib);
       state.roots = (res && res.roots) || [];
       state.rootAll = !(res && res.allFiles === false);
       state.entries = state.roots.map(r => ({ kind: "dir", name: r.name, path: r.path, uri: r.uri, count: "" }));
@@ -538,10 +779,13 @@
     if (!lib || typeof lib.listDir !== "function") return false;
     state.loading = true;
     state.query = ""; if (state.searchNode) state.searchNode.value = "";
+    state.deepFiles = []; state.deepQuery = ""; state.deepBusy = false;
+    state.deepToken = (state.deepToken || 0) + 1;      /* 走っている検索は止める */
+    showHistory(false);
     if (state.pathNode) state.pathNode.textContent = entry.path || "";
     render();
     try {
-      const res = await lib.listDir({ path: entry.path });
+      const res = await callListDir(lib, entry.path);
       state.path = res.path || entry.path;
       state.title = res.name || entry.name || "";
       state.truncated = !!res.truncated;
@@ -568,8 +812,11 @@
   }
 
   function goUp() {
+    if (state.deepBusy) { cancelDeep(); return; }
+    if (state.historyOpen) { showHistory(false); return; }
     if (state.query) {                       /* 検索中なら、まず検索を消す（誤爆で閉じない） */
       state.query = ""; if (state.searchNode) state.searchNode.value = "";
+      state.deepFiles = []; state.deepQuery = "";
       render();
       return;
     }
@@ -595,7 +842,7 @@
     const walk = async (p, depth) => {
       if (depth > 8 || files.length > 3000) return;
       let res;
-      try { res = await lib.listDir({ path: p }); } catch (_) { return; }
+      try { res = await callListDir(lib, p); } catch (_) { return; }
       for (const f of (res.files || [])) {
         const k = kindOf(f.name);
         if (k === "audio" || k === "video") files.push(f);
@@ -668,7 +915,7 @@
     isOpen: () => !!(state.node && !state.node.hidden),
     /* 画面（テスト・診断用） */
     state: () => ({
-      path: state.path, title: state.title, query: state.query, sort: state.sort, kind: state.kind,
+      path: state.path, title: state.title, query: state.query, sort: state.sort, kind: state.kind, deep: state.deep,
       selectMode: state.selectMode, selected: state.selected.slice()
     }),
     /* 見た目 */
@@ -676,8 +923,17 @@
     registerSkin,
     skin: () => skinId,
     applySkin,
+    onSkinChange(fn) { if (typeof fn === "function") { skinWatchers.add(fn); return () => skinWatchers.delete(fn); } return () => {}; },
     /* 中身 */
     setQuery(q) { state.query = String(q || ""); if (state.searchNode) state.searchNode.value = state.query; render(); },
+    /* 下の階層まで検索 */
+    search: (q, opts) => runSearch(q, opts),
+    setDeep(on) { state.deep = !!on; writeLS(K_DEEP, state.deep ? "1" : "0"); syncDeepPicker(); },
+    deepInfo: () => ({ busy: state.deepBusy, scanned: state.deepScanned, files: state.deepFiles.length, query: state.deepQuery }),
+    nav: () => ({ ...nav }),
+    /* 検索履歴 */
+    history: () => history.slice(),
+    rememberQuery, forgetQuery, clearHistory,
     setSort,
     setKind(k) { state.kind = k; writeLS(K_KIND, k); render(); },
     setSelectMode(on) { state.selectMode = !!on; if (!on) state.selected = []; render(); },

@@ -893,6 +893,137 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
 
   B.close();
   assert(B.isOpen() === false, "閉じられる");
+
+  /* ---- 検索履歴（M3.7） ---- */
+  B.clearHistory();
+  assert(B.history().length === 0, "履歴を空にできる");
+  B.rememberQuery("a");                     /* 英字 1 文字は覚えない（誤爆） */
+  assert(B.history().length === 0, "英字 1 文字の検索は履歴に残さない");
+  B.rememberQuery("曲");
+  assert(B.history().join(",") === "曲", "日本語は 1 文字でも履歴に残す（「曲」で探す人がいる）");
+  B.clearHistory();
+  B.rememberQuery("movie");
+  assert(B.history().join(",") === "movie", "英字も 2 文字以上なら残る");
+  B.rememberQuery("映画");
+  assert(B.history().join(",") === "映画,movie", "新しい検索が先頭に来る");
+  B.rememberQuery("movie");
+  assert(B.history().join(",") === "movie,映画", "同じ語は重複せず先頭へ移動する");
+  B.rememberQuery("映画");
+  assert(JSON.parse(localStorage.getItem("trk_apk_browse_history")).length === 2, "履歴は localStorage に残る");
+  B.forgetQuery("movie");
+  assert(B.history().join(",") === "映画", "1件だけ消せる");
+  for (let i = 0; i < 20; i++) B.rememberQuery("検索" + i);
+  assert(B.history().length === 12, "履歴は 12 件まで（古いものから消える）");
+  assert(B.history()[0] === "検索19", "いちばん新しいものが先頭");
+
+  /* ---- 履歴の表示・タップ ---- */
+  await B.open({});
+  const hist = document.getElementById("trkBrowseHistory");
+  assert(!!hist, "履歴の入れ物がある");
+  const nInput = overlay.querySelector(".trkBrowseSearchInput");
+  for (const fn of (nInput.listeners.focus || [])) fn({ target: nInput });
+  assert(B.state().historyOpen !== false && hist.hidden === false, "検索欄を触ると履歴が出る");
+  const items = hist.querySelectorAll(".trkBrowseHistoryItem");
+  assert(items.length === 12, "履歴が 12 件 並ぶ");
+  const histClear = hist.querySelectorAll(".trkBrowseHistoryClear")[0];
+  B.clearHistory();
+  assert(hist.hidden === true, "全部消すと履歴の箱が隠れる");
+
+  /* ---- 下の階層まで検索 ---- */
+  const deepCalls = [];
+  const tree = {
+    "/0/Download": {
+      files: [
+        { name: "曲A.mp3", uri: "u:/0/Download/曲A.mp3", size: 10, mime: "audio/mpeg" },
+        { name: "readme.txt", uri: "u:/0/Download/readme.txt", size: 1 }
+      ],
+      dirs: [{ name: "sub", path: "/0/Download/sub", uri: "u:/0/Download/sub", count: 2 }]
+    },
+    "/0/Download/sub": {
+      files: [
+        { name: "曲B.flac", uri: "u:/0/Download/sub/曲B.flac", size: 20, mime: "audio/flac" },
+        { name: "曲C.mkv", uri: "u:/0/Download/sub/曲C.mkv", size: 30, mime: "video/x-matroska" }
+      ],
+      dirs: [{ name: "deep", path: "/0/Download/sub/deep", uri: "u:/0/Download/sub/deep", count: 1 }]
+    },
+    "/0/Download/sub/deep": {
+      files: [{ name: "曲D.mp3", uri: "u:/0/Download/sub/deep/曲D.mp3", size: 40, mime: "audio/mpeg" }],
+      dirs: []
+    }
+  };
+  globalThis.Capacitor.Plugins.TrkLibrary.listDir = async ({ path }) => {
+    deepCalls.push(path);
+    return Object.assign({ path, name: path.split("/").pop(), dirs: [], files: [] }, tree[path] || {});
+  };
+  await B.open({});
+  await B.search("曲", { deep: false });      /* まずはフォルダー内だけ（ルートなので 0 件） */
+  assert(B.state().query === "曲" && B.history()[0] === "曲", "検索すると履歴に入る");
+
+  /* フォルダーを開いてから、下の階層まで検索 */
+  const lib2 = globalThis.Capacitor.Plugins.TrkLibrary;
+  lib2.listRoots = async () => ({ allFiles: true, roots: [{ id: "primary", name: "内部メモリ", path: "/0", uri: "u:/0" }] });
+  localStorage.removeItem("trk_apk_browse_dir");     /* 「前回のフォルダー」は今回のテストでは使わない */
+  B.setQuery("");                              /* 前のテストの検索語を消す（ルート一覧は空に見えないように） */
+  await B.open({});
+  const rows = document.getElementById("trkBrowseList").children.filter(c => c.className.includes("trkBrowseRow"));
+  assert(rows.length === 1, `ルート一覧に 1 行（内部メモリ）: ${rows.length}`);
+  rows[0].click();                            /* 内部メモリを開く → 中の一覧（空） */
+  await new Promise(r => setTimeout(r, 0));    /* openDir は async（click は待てないので 1 tick 待つ） */
+  assert(B.state().path === "/0", "フォルダーを開ける");
+
+  /* 既定は「前回の設定」— このテストでは localStorage が空なので既定オフ */
+  assert(B.state().deep === false, `「下も探す」は既定オフ: ${B.state().deep}`);
+  document.getElementById("trkBrowseDeepBtn").click();
+  assert(B.state().deep === true, "ボタンで「下も探す」をオンにできる");
+  const t = tree;
+  lib2.listDir = async ({ path }) => {
+    deepCalls.push(path);
+    if (path === "/0") return { path, name: "内部メモリ", dirs: [{ name: "Download", path: "/0/Download", uri: "u:/0/Download", count: 2 }], files: [] };
+    return Object.assign({ path, name: path.split("/").pop(), dirs: [], files: [] }, t[path] || {});
+  };
+  await B.search("曲", { deep: true });
+  const info = B.deepInfo();
+  assert(info.busy === false, "下の階層の検索が終わる");
+  assert(info.query === "曲", `下の階層の結果が検索語に紐づく: ${info.query}`);
+  assert(info.files === 4, `下の階層で「曲」に当たる 4 件（曲A〜D。readme は名前が違う）: ${info.files}`);
+  assert(deepCalls.includes("/0/Download/sub/deep"), "さらに下の階層まで辿る");
+  assert(B.state().deep === true, "「下も探す」がオン");
+
+  /* 絞り込み（動画）と組み合わせても効く */
+  B.setKind("video");
+  await B.search("曲", { deep: true });
+  assert(B.deepInfo().files === 1, "種類の絞り込みは下の階層の結果にも効く");
+  B.setKind("all");
+
+  await B.search("曲", { deep: true });   /* 種類を all に戻したので、もう一度 */
+  /* 結果の行は「場所」を持っていて、押せばそのフォルダーへ移れる */
+  const deepRows = document.getElementById("trkBrowseList").children
+    .filter(c => String(c.id || "") === "" && String(c.className || "").includes("trkBrowseRow"));
+  assert(deepRows.length >= 3, `下の階層の結果が一覧に出る: ${deepRows.length}`);
+  const withPath = deepRows.filter(r => String(r.title || "").includes("/0/Download"));
+  assert(withPath.length >= 3, `結果の行にフォルダーの場所が入っている: ${withPath.length} / ${deepRows.length}`);
+
+  /* やめる（キャンセル）が効く：次のフォルダーで止まる */
+  let slowCalls = 0;
+  lib2.listDir = async ({ path }) => {
+    slowCalls++;
+    await new Promise(r => setTimeout(r, 5));
+    return { path, name: "x", dirs: [{ name: "n" + slowCalls, path: path + "/n" + slowCalls, uri: "u" + slowCalls, count: 1 }], files: [] };
+  };
+  const running = B.search("無い", { deep: true });
+  await new Promise(r => setTimeout(r, 20));
+  const beforeCancel = B.deepInfo().scanned;
+  const over2 = overlay.children.find(c => c.className.includes("trkBrowseList"));
+  for (const c of over2.children) {
+    if (c.className.includes("trkBrowseDeepHead")) {
+      const stop = c.querySelector(".trkBrowseDeepStop");
+      if (stop) stop.click();
+    }
+  }
+  await running;
+  assert(B.deepInfo().busy === false, "「やめる」で下の階層の検索を止められる");
+  assert(slowCalls >= 2, "止めるまでは探している");
+  B.close();
 }
 
 /* スキン CSS の実在と、JS のスキン一覧の一致（片方だけ足して「出ない」を防ぐ） */
@@ -909,6 +1040,54 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
   assert(/skins\/\$\{f\}/.test(stage) && /Injected \$\{missing.length\} skin/.test(stage),
     "staging がスキンの CSS を index.html に読み込ませる");
   assert(stage.includes("apk-browse.js"), "staging が apk-browse.js を読み込ませる（apk-ux より先）");
+}
+
+
+
+/* ============ 2026-11-28（M3.8）: スキンをアプリ全体へ ============ */
+{
+  const docEl = { dataset: {}, style: { props: {}, setProperty(k, v) { this.props[k] = v; }, getPropertyValue(k) { return this.props[k] || ""; }, removeProperty(k) { delete this.props[k]; } } };
+  globalThis.document.documentElement = docEl;
+  delete globalThis.TrkSkin;
+  const skinSrc = readFileSync(join(root, "apk", "js", "apk-skin.js"), "utf8");
+  (0, eval)(skinSrc);
+  const S = globalThis.TrkSkin;
+  assert(!!S && S.version === 1, "apk-skin.js が TrkSkin を公開");
+  assert(S.themes().length === 7, "7 種類のスキンを全体にも当てられる");
+  assert(S.current() === "off", "既定は上流の見た目のまま（勝手に変えない）");
+
+  S.apply("paper");
+  assert(S.current() === "paper", "全体のスキンを選べる");
+  const a = S.applied();
+  assert(a.skin === "paper" && a.bg === "#f6f1e6", `上流の --ui-bg を実際に上書きする: ${a.bg}`);
+  assert(docEl.style.props["--ui-text"] === "#241f19", "文字色も上流の変数で差し替える");
+  assert(localStorage.getItem("trk_apk_skin_all") === "paper", "選んだスキンを覚える");
+
+  S.apply("hacker");
+  assert(docEl.style.props["--font"].includes("monospace"), "端末スキンは書体も等幅にする");
+  S.apply("night");
+  assert(!docEl.style.props["--font"], "別のスキンにすると書体の上書きは消える");
+
+  S.apply("off");
+  assert(S.current() === "off" && !docEl.dataset.trkSkin, "「元の見た目」で上流の変数を外す");
+  assert(!docEl.style.props["--ui-bg"], "上書きした変数を消す（上流の CSS に戻る）");
+
+  /* ブラウズ画面のスキンを全体に広げる */
+  if (globalThis.TrkBrowse) {
+    globalThis.TrkBrowse.applySkin("forest");
+    S.useBrowseSkinEverywhere();
+    assert(S.current() === "forest", "ブラウズのスキンを全体に広げられる");
+    assert(globalThis.TrkBrowse.skin() === "forest", "ブラウズ画面も同じスキンのまま");
+    S.apply("off");
+    globalThis.TrkBrowse.applySkin("night");
+  }
+
+  /* スキンの CSS と JS の食い違いが無いこと（全体用の themes と skins/*.css） */
+  const cssFiles = readdirSync(join(root, "apk", "skins")).filter(f => f.endsWith(".css")).map(f => f.replace(/\.css$/, "")).sort();
+  assert(cssFiles.join(",") === S.themes().slice().sort().join(","),
+    `skins/*.css と TrkSkin.themes() が同じ: ${cssFiles.join(",")} / ${S.themes().join(",")}`);
+  const stageJs = readFileSync(join(root, "tools", "prepare-mobile-web.mjs"), "utf8");
+  assert(stageJs.includes("apk-skin.js"), "staging が apk-skin.js を読み込ませる");
 }
 
 console.log(failed ? `\n${failed} test(s) FAILED` : "\nall tests passed");

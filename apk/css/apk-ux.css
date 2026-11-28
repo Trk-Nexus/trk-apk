@@ -194,3 +194,53 @@ body.trkBrowseOpen { overflow: hidden; overscroll-behavior: none; }
 /* 🎨 見た目の開閉ボタン（一覧を圧迫しないよう、スキンは畳んでおく） */
 .trkBrowseSkinToggle { align-self: flex-start; }
 .trkBrowseSkinRow[hidden] { display: none !important; }
+
+/* ---------- 🔽 下の階層まで検索・🕘 検索履歴（M3.7） ---------- */
+.trkBrowseDeepBtn { flex: none; min-height: 34px; padding: 4px 10px; border-radius: 999px; cursor: pointer;
+  font: inherit; font-size: 12px; font-weight: 800; white-space: nowrap;
+  color: var(--trk-browse-muted); background: transparent;
+  border: 1px dashed var(--trk-browse-line); }
+.trkBrowseDeepBtn.selected { color: var(--trk-browse-accent); border-color: var(--trk-browse-accent);
+  border-style: solid; background: var(--trk-browse-row-active); }
+
+.trkBrowseHistory { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px;
+  border: 1px solid var(--trk-browse-line); border-radius: var(--trk-browse-radius, 12px);
+  background: var(--trk-browse-row); }
+.trkBrowseHistory[hidden] { display: none !important; }
+.trkBrowseHistoryHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px 4px; }
+.trkBrowseHistoryTitle { color: var(--trk-browse-muted); font-size: 11px; font-weight: 800; letter-spacing: .04em; }
+.trkBrowseHistoryClear { min-height: 28px; padding: 2px 10px; border-radius: 8px; cursor: pointer;
+  font: inherit; font-size: 11px; font-weight: 700; color: var(--trk-browse-muted);
+  background: transparent; border: 1px solid var(--trk-browse-line); }
+.trkBrowseHistoryRow { display: flex; align-items: stretch; gap: 4px; }
+.trkBrowseHistoryItem { flex: 1 1 auto; min-width: 0; min-height: 38px; padding: 6px 10px; border-radius: 8px;
+  text-align: left; font: inherit; font-size: 14px; color: var(--trk-browse-fg);
+  background: transparent; border: 1px solid transparent; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trkBrowseHistoryItem:active { background: var(--trk-browse-row-active); border-color: var(--trk-browse-accent); }
+.trkBrowseHistoryDel { flex: none; min-width: 36px; border-radius: 8px; cursor: pointer;
+  font: inherit; font-size: 12px; color: var(--trk-browse-muted);
+  background: transparent; border: 1px solid transparent; }
+.trkBrowseHistoryDel:active { background: var(--trk-browse-row-active); color: var(--trk-browse-fg); }
+
+/* 下の階層の結果の見出し */
+.trkBrowseDeepHead { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  position: sticky; top: 0; z-index: 2; margin: 8px 0 4px; padding: 8px 10px;
+  border-radius: var(--trk-browse-radius, 12px);
+  background: var(--trk-browse-row-active);   /* color-mix は古い WebView で効かないので単色 */
+  border: 1px solid var(--trk-browse-line); backdrop-filter: blur(6px); }
+.trkBrowseDeepTitle { color: var(--trk-browse-accent); font-size: 12px; font-weight: 800; }
+.trkBrowseDeepStop { min-height: 30px; padding: 2px 10px; border-radius: 8px; cursor: pointer;
+  font: inherit; font-size: 12px; font-weight: 700; color: var(--trk-browse-fg);
+  background: var(--trk-browse-row); border: 1px solid var(--trk-browse-line); }
+
+/* ---------- 🎨 アプリ全体のスキン（M3.8） ----------
+   上流の --ui-* を body（:root）で上書きするので、ここで補助的な見た目だけ整える。 */
+#trkSkinAllBox h3 { margin: 14px 0 6px; font-size: 14px; letter-spacing: .04em; }
+#trkSkinAllBox .seg { display: flex; flex-wrap: wrap; gap: 6px; }
+#trkSkinAllBox .seg > button { min-height: 40px; }
+#trkSkinAllBox #trkSkinAllNote { margin: 4px 0 0; font-size: 11px; line-height: 1.5; color: var(--ui-muted); }
+
+/* 全体スキンのとき、上流の背景（黒）をスキンの色に寄せる（--ui-bg が効かない箇所の埋め合わせ） */
+html[data-trk-skin] body { background: var(--ui-bg); }
+html[data-trk-skin] #stage { filter: none; }

@@ -122,11 +122,12 @@ if (fs.existsSync(bridgeScript)) {
     const at = html.lastIndexOf("</body>");
     if (at === -1) throw new Error("</body> not found in index.html");
     /* apk-browse.js を先に読む（apk-ux.js が window.TrkBrowse を入口に使う） */
-    const browseJs = '<script src="js/apk-browse.js"></script>\n';
-    const inject = (fs.existsSync(path.join(destination, "js", "apk-browse.js")) ? browseJs : "")
+    const has = f => fs.existsSync(path.join(destination, "js", f));
+    const inject = (has("apk-browse.js") ? '<script src="js/apk-browse.js"></script>\n' : "")
+      + (has("apk-skin.js") ? '<script src="js/apk-skin.js"></script>\n' : "")
       + '<script src="js/apk-ux.js"></script>\n';
     html = html.slice(0, at) + inject + html.slice(at);
-    console.log("Injected js/apk-browse.js + js/apk-ux.js before </body>");
+    console.log("Injected js/apk-browse.js + js/apk-skin.js + js/apk-ux.js before </body>");
   }
   fs.writeFileSync(indexPath, html);
 }
