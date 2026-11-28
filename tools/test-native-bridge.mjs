@@ -585,5 +585,122 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
   assert(!/public void addDownloadFolder/.test(filesJ), "動かない addDownloadFolder は削除");
 }
 
+
+
+/* ============ 2026-11-28（M4）: 画面まわり（向き・フリック・全ファイルのブラウズ） ============
+   apk/js/apk-ux.js は「ブラウザーの画面」を前提に書いているが、判定の芯（向きの決定・
+   スワイプの向き判定）は純粋な関数なので、最小のスタブで読み込んで確かめる。 */
+{
+  const uxSrc = readFileSync(join(root, "apk", "js", "apk-ux.js"), "utf8");
+  const calls = [];
+  globalThis.Capacitor.Plugins.TrkDisplay = {
+    async setOrientation({ mode }) { calls.push(["orient", mode]); return { ok: true, mode }; },
+    async setKeepScreenOn({ on }) { calls.push(["keep", on]); return { ok: true, on }; }
+  };
+  let maxOpen = false;
+  globalThis.window.TrkVideoMax = {
+    isOpen: () => maxOpen,
+    onChange: () => () => {},
+    close: () => { maxOpen = false; }
+  };
+  globalThis.window.Trk = globalThis.window.Trk || {};
+  globalThis.Trk.core = { phase: "title", on: () => {} };
+  globalThis.Trk.play = { showToast: () => {} };
+  globalThis.Trk.library = { async addSongFiles(list) { calls.push(["add", list.length]); } };
+  (0, eval)(uxSrc);
+  const U = globalThis.TrkApkUx;
+  assert(!!U && U.version === 1, "apk-ux.js が TrkApkUx を公開");
+
+  /* 向き：既定は「動画＝横・ゲーム＝横」 */
+  assert(U.orientVideo === true && U.orientGame === true, "横画面の固定は既定で両方ON（ask の回答どおり）");
+  assert(U.orientation === "auto", "タイトル画面では自動（端末の回転に任せる）");
+  maxOpen = true;
+  assert(U.orientation === "landscape", "全画面の動画では横画面");
+  maxOpen = false;
+  globalThis.Trk.core.phase = "playing";
+  assert(U.orientation === "landscape", "ゲーム中は横画面");
+  globalThis.Trk.core.phase = "paused";
+  assert(U.orientation === "landscape", "一時停止中も横画面のまま");
+  globalThis.Trk.core.phase = "title";
+  assert(U.orientation === "auto", "タイトルへ戻ったら自動へ");
+  U.orientGame = false; globalThis.Trk.core.phase = "playing";
+  assert(U.orientation === "auto", "ゲーム中の固定をOFFにできる");
+  U.orientGame = true; globalThis.Trk.core.phase = "title";
+
+  /* フリック：既定は下だけ */
+  assert(U.swipeMode === "down", "戻るフリックの既定は下スワイプ");
+  assert(U.swipeDecision(10, 120, 200) === "down", "下へ 120px・縦優勢 → 閉じる");
+  assert(U.swipeDecision(120, 10, 200) === "", "既定の下スワイプでは右は閉じない");
+  assert(U.swipeDecision(4, 20, 200) === "", "小さな動きでは閉じない（タップ・わずかな指のぶれ）");
+  assert(U.swipeDecision(90, 90, 200) === "", "斜め（縦横が近い）は閉じない");
+  assert(U.swipeDecision(10, 200, 2000) === "", "ゆっくり動いたら閉じない（移動・拡大の操作）");
+  U.setSwipe("right");
+  assert(U.swipeMode === "right" && U.swipeDecision(120, 10, 200) === "right", "右スワイプに変えられる");
+  U.setSwipe("both");
+  assert(U.swipeDecision(10, 120, 200) === "down" && U.swipeDecision(120, 10, 200) === "right", "両方なら下も右も効く");
+  U.setSwipe("off");
+  assert(U.swipeDecision(10, 400, 100) === "", "「使わない」なら閉じない");
+  U.setSwipe("down");
+  let threwSwipe = false;
+  try { U.setSwipe("diagonal"); } catch (_) { threwSwipe = true; }
+  assert(!threwSwipe && U.swipeMode === "down", "未知の値は無視して今のまま（落ちない）");
+
+  /* 向きの適用（プラグインが無い環境でも落ちない） */
+  U.syncOrientation();
+  await new Promise(r => setTimeout(r, 0));
+  assert(calls.some(c => c[0] === "orient" && c[1] === "auto"), "プラグインへ auto を送る");
+  maxOpen = true;
+  U.syncOrientation();
+  await new Promise(r => setTimeout(r, 0));
+  assert(calls.some(c => c[0] === "orient" && c[1] === "landscape"), "プラグインへ landscape を送る");
+  assert(calls.some(c => c[0] === "keep" && c[1] === true), "横向きの動画の間は画面を消さない");
+  maxOpen = false;
+  U.syncOrientation();
+  await new Promise(r => setTimeout(r, 0));
+  assert(calls.some(c => c[0] === "keep" && c[1] === false), "閉じたら常時点灯を戻す");
+  delete globalThis.Capacitor.Plugins.TrkDisplay;
+  assert(U.syncOrientation() === "auto", "プラグインが無くても落ちない（ブラウザー）");
+
+  /* 全ファイルのブラウズ：ネイティブの一覧 → 曲一覧へ */
+  const listed = [];
+  globalThis.Capacitor.Plugins.TrkLibrary = {
+    async listRoots() {
+      listed.push(["roots"]);
+      return { allFiles: true, roots: [{ id: "primary", name: "内部メモリ", path: "/storage/emulated/0", uri: "file:///storage/emulated/0" }] };
+    },
+    async listDir({ path }) {
+      listed.push(["dir", path]);
+      if (path.endsWith("Download")) {
+        return { path, name: "Download", dirs: [{ name: "Music", path: path + "/Music", count: 3 }],
+          files: [
+            { name: "song.flac", path: path + "/song.flac", uri: "file://" + path + "/song.flac", size: 100, mime: "audio/flac" },
+            { name: "movie.mkv", path: path + "/movie.mkv", uri: "file://" + path + "/movie.mkv", size: 200, mime: "video/x-matroska" },
+            { name: "notes.pdf", path: path + "/notes.pdf", uri: "file://" + path + "/notes.pdf", size: 300, mime: "application/pdf" }
+          ] };
+      }
+      return { path, name: "内部メモリ", dirs: [{ name: "Download", path: path + "/Download", count: 3 }], files: [] };
+    }
+  };
+  const rootRes = await globalThis.Capacitor.Plugins.TrkLibrary.listRoots();
+  assert(rootRes.roots.length === 1 && rootRes.allFiles === true, "ネイティブの入口（内部メモリ）を返す");
+}
+
+/* ネイティブ側（ソース確認）：向きのプラグイン・全ファイルの一覧・登録 */
+{
+  const jdir = join(root, "android", "app", "src", "main", "java", "com", "trk", "agrg");
+  const disp = readFileSync(join(jdir, "TrkDisplayPlugin.java"), "utf8");
+  assert(/setRequestedOrientation/.test(disp) && /SCREEN_ORIENTATION_SENSOR_LANDSCAPE/.test(disp),
+    "TrkDisplayPlugin：横画面へ固定できる");
+  assert(/SCREEN_ORIENTATION_UNSPECIFIED/.test(disp), "auto は端末の自動回転へ戻す（UNSPECIFIED）");
+  assert(/setKeepScreenOn/.test(disp), "全画面の動画では画面を消さない");
+  assert(/registerPlugin\(TrkDisplayPlugin\.class\)/.test(readFileSync(join(jdir, "MainActivity.java"), "utf8")),
+    "MainActivity が TrkDisplayPlugin を登録");
+  const libJ = readFileSync(join(jdir, "TrkLibraryPlugin.java"), "utf8");
+  assert(/public void listRoots\(/.test(libJ) && /public void listDir\(/.test(libJ),
+    "TrkLibrary：全ファイルのブラウズ（listRoots / listDir）");
+  assert(/safeDir\(/.test(libJ) && /contains\("\.\."\)/.test(libJ), "listDir は .. で外へ出られない");
+  assert(/MAX_BROWSE_ENTRIES/.test(libJ), "1フォルダーの件数に上限（固まらない）");
+}
+
 console.log(failed ? `\n${failed} test(s) FAILED` : "\nall tests passed");
 process.exit(failed ? 1 : 0);

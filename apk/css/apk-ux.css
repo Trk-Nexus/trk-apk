@@ -1,0 +1,136 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* ============================================================================
+   trk-apk の画面まわり（2026-11-28・apk/js/apk-ux.js と対）
+   - 全ファイルのブラウズ（VLC の「内部メモリ」相当）
+   - 動画の全画面で縦型でも「戻る」が見えるようにする
+   ============================================================================ */
+
+/* ---------- 全ファイルのブラウズ ---------- */
+
+body.trkBrowseOpen { overflow: hidden; overscroll-behavior: none; }
+
+.trkBrowseOverlay[hidden] { display: none !important; }
+.trkBrowseOverlay {
+  position: fixed; inset: 0; z-index: 59000; display: flex; flex-direction: column;
+  /* スキンを差し替えられるよう、色はすべて変数で持つ（既定は trk の夜の色） */
+  --trk-browse-bg: linear-gradient(160deg, #12161f, #0a0d14 62%);
+  --trk-browse-fg: #eef3f8;
+  --trk-browse-muted: #93a2b4;
+  --trk-browse-accent: #ffd166;
+  --trk-browse-row: rgba(255, 255, 255, .045);
+  --trk-browse-row-active: rgba(255, 209, 102, .18);
+  --trk-browse-line: rgba(255, 255, 255, .09);
+  background: var(--trk-browse-bg);
+  color: var(--trk-browse-fg);
+  padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+           max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  font-size: 15px;
+}
+
+.trkBrowseHead { display: flex; align-items: center; gap: 10px; padding: 6px 6px 4px; }
+.trkBrowseHead strong { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px; }
+.trkBrowseBack, .trkBrowseClose {
+  flex: none; min-width: 44px; min-height: 44px; border-radius: 12px; font-size: 18px; font-weight: 800;
+  background: var(--trk-browse-row); color: var(--trk-browse-fg);
+  border: 1px solid var(--trk-browse-line); cursor: pointer;
+}
+.trkBrowseBack:active, .trkBrowseClose:active { background: var(--trk-browse-row-active); }
+
+.trkBrowsePath {
+  padding: 2px 8px 8px; color: var(--trk-browse-muted); font-size: 12px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
+}
+
+.trkBrowseList { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+
+.trkBrowseRow {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  min-height: 52px; padding: 10px 12px; margin: 0 0 4px;
+  background: var(--trk-browse-row); color: var(--trk-browse-fg);
+  border: 1px solid transparent; border-radius: 12px;
+  text-align: left; font: inherit; cursor: pointer;
+}
+.trkBrowseRow:active { background: var(--trk-browse-row-active); border-color: var(--trk-browse-accent); }
+.trkBrowseIcon { flex: none; width: 26px; text-align: center; font-size: 19px; }
+.trkBrowseName { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trkBrowseMeta { flex: none; color: var(--trk-browse-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.trkBrowseNote { padding: 14px 12px; color: var(--trk-browse-muted); font-size: 13px; line-height: 1.5; }
+
+.trkBrowseFoot { flex: none; padding: 8px 6px 2px; border-top: 1px solid var(--trk-browse-line); }
+.trkBrowseAdd {
+  width: 100%; min-height: 48px; border-radius: 12px; font: inherit; font-weight: 800; cursor: pointer;
+  background: var(--trk-browse-accent); color: #19130b; border: 1px solid var(--trk-browse-accent);
+}
+
+/* 横向き（全画面の動画のあとなど）では 1 行を低くして、たくさん見えるようにする */
+@media (orientation: landscape) {
+  .trkBrowseRow { min-height: 44px; padding: 7px 12px; }
+  .trkBrowseHead strong { font-size: 15px; }
+}
+
+/* ---------- 設定（APK）の行 ---------- */
+.trkApkRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.trkApkRowLabel { flex: 0 0 auto; min-width: 10em; color: var(--ui-muted); font-size: 12px; }
+#trkApkUxBox .seg { display: flex; flex-wrap: wrap; gap: 6px; }
+#trkApkUxBox .seg > button { min-height: 40px; }
+#trkApkUxBox h3 { margin: 14px 0 6px; font-size: 14px; letter-spacing: .04em; }
+
+/* ---------- 動画の全画面（縦型）で「戻る」を見えるようにする ----------
+   上流の全画面は、縦型だと上・下のバーが画面の外へ出ることがある（ノッチ・ジェスチャーバー）。
+   バーの位置を safe-area の内側へ寄せ、✕ を常に押せる最小の大きさを確保する。
+   ※ 上流の CSS は書き換えず、ここで上書きするだけ。 */
+
+/* 全画面は position:fixed。ここに padding を足すと中身（映像・バー）がずれるので足さない。
+   safe-area は中身（上・下のバー）側でずらす。 */
+#videoMaxView[hidden] { display: none !important; }
+.videoMaxTop { top: 0; padding-top: calc(8px + env(safe-area-inset-top)); }
+.videoMaxBottom { bottom: 0; padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+
+/* 縦型の画面では、閉じる（✕）を大きく・右上の確実な位置に置く。
+   上流は「✕ 閉じる」を出しているが、狭いと文字が折れて押しにくいので最小 44px を保証する。 */
+@media (orientation: portrait) {
+  .videoMaxTop { flex-wrap: wrap; row-gap: 6px; }
+  .videoMaxTools { flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+  .videoMaxTools > .videoMaxBtn { min-width: 44px; min-height: 44px; padding: 8px 12px; }
+  .videoMaxTitle { flex: 1 1 100%; }
+}
+
+/* 曲一覧の「＋」の並びに足す入口（上流のボタンと同じ見た目に寄せる） */
+.trkBrowseLibBtn {
+  font: inherit; font-weight: 700; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 40px; padding: 8px 12px; border-radius: 10px;
+  color: var(--ui-text, #eef3f8);
+  background: rgba(255, 255, 255, .06);
+  border: 1px dashed rgba(255, 209, 102, .55);
+}
+.trkBrowseLibBtn:active { background: rgba(255, 209, 102, .2); }
+
+/* ---------- プレイヤー（メディアプレーヤーモード）を縦型で崩さない ----------
+   上流の mobile 指定（height:100dvh ＋ mediaDisplay 104px ＋ mediaOptions 2列）だと、
+   縦型では「一覧」や「閉じる」が画面の外へ出る。APK 側では
+   ・ダイアログは flex の縦並びのまま、頭（ヘッダー）と操作は固定
+   ・中身（一覧・オプション）だけがスクロール
+   にして、どの高さでも ✕ と再生ボタンに触れるようにする。
+   ※ Android はキーボードで画面が縮む（dvh が実寸より大きいまま）ことがあるため、% と dvh の両方で抑える。 */
+@media (max-width: 680px) {
+  .mediaDialog {
+    display: flex; flex-direction: column;
+    height: 100dvh; max-height: 100dvh; min-height: 0; overflow: hidden;
+  }
+  .mediaHeader { flex: 0 0 auto; }
+  .mediaDisplay { flex: 0 0 auto; min-height: 84px; }
+  .mediaControls { flex: 0 0 auto; }
+  .mediaProgressRow { flex: 0 0 auto; }
+  /* 頭の下の中身は 1 か所でスクロールする（オプションの 2 列もその中） */
+  .mediaQueuePanel { flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto; overscroll-behavior: contain; margin-bottom: 0; }
+  .mediaQueueList { overflow: visible; max-height: none; }
+  .mediaFooter { flex: 0 0 auto; }
+  .mediaOptions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+/* 横向きの矮い画面（全画面の動画のあと）では、見出しを 1 行に詰める */
+@media (orientation: landscape) and (max-height: 480px) {
+  .mediaDisplay { min-height: 64px; padding: 8px 12px; }
+  .mediaControls { padding: 6px 10px 2px; }
+  .mediaQueuePanel { min-height: 90px; }
+}

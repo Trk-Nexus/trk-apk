@@ -69,6 +69,30 @@ if (fs.existsSync(bridgeScript)) {
   }
 }
 
+/* 2026-11-28：画面まわり（画面の向き・全画面のフリック・全ファイルのブラウズ）の CSS と JS。
+   - CSS は </head> の直前（上流の CSS より後＝上書きできる）
+   - JS は最後の script の後（上流の TrkVideoMax などが出来たあと。無ければ </body> の直前）
+   どちらも**staged copy だけ**を触る（上流は無改修）。 */
+{
+  const indexPath = path.join(destination, "index.html");
+  let html = fs.readFileSync(indexPath, "utf8");
+  const apkCss = path.join(destination, "css", "apk-ux.css");
+  const apkJs = path.join(destination, "js", "apk-ux.js");
+  if (fs.existsSync(apkCss) && !html.includes("css/apk-ux.css")) {
+    const at = html.lastIndexOf("</head>");
+    if (at === -1) throw new Error("</head> not found in index.html");
+    html = html.slice(0, at) + '<link rel="stylesheet" href="css/apk-ux.css">\n' + html.slice(at);
+    console.log("Injected css/apk-ux.css before </head>");
+  }
+  if (fs.existsSync(apkJs) && !html.includes("js/apk-ux.js")) {
+    const at = html.lastIndexOf("</body>");
+    if (at === -1) throw new Error("</body> not found in index.html");
+    html = html.slice(0, at) + '<script src="js/apk-ux.js"></script>\n' + html.slice(at);
+    console.log("Injected js/apk-ux.js before </body>");
+  }
+  fs.writeFileSync(indexPath, html);
+}
+
 console.log(`Prepared mobile-web/ (staged from trk@${currentSha(sub)})`);
 function currentSha(dir) {
   try {

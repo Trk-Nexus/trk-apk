@@ -26,9 +26,13 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import java.io.File;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -249,6 +253,206 @@ public class TrkLibraryPlugin extends Plugin {
             }
         }
         return null;
+    }
+
+    /* ================= 2026-11-28：全ファイルのブラウズ（VLC の「内部メモリ」相当） =================
+     *
+     * MediaStore は「端末が索引した曲・動画」しか返さない。VLC のブラウザーは
+     * /storage/emulated/0（内部メモリ）や SD カードの実際のフォルダーを直に見るので、
+     * 索引に載っていないファイル（.alac のまま・.mka・.cue しか無い・新しくコピーした等）も出る。
+     *
+     * APK は全ファイルアクセス（MANAGE_EXTERNAL_STORAGE・サイドロード段）を持っているので、
+     * java.io.File で同じことができる。ここでは「1階層だけ」を返し、JS 側のブラウザー UI が
+     * フォルダーを開くたびに呼ぶ（6000件の一括走査をやめ、大きなフォルダーでも固まらない）。
+     *
+     * 返す uri は content://（TrkFiles の readFile / TrkFileServer がそのまま読める）。
+     * 権限が無い端末（Play 向けの段）でも落ちないよう、失敗は空の一覧として返す。
+     */
+
+    /** 内部メモリのルート（/storage/emulated/0）。無ければ null。 */
+    private static File primaryRoot() {
+        try {
+            File f = android.os.Environment.getExternalStorageDirectory();
+            if (f != null && f.isDirectory()) return f;
+        } catch (Throwable ignored) {}
+        File f = new File("/storage/emulated/0");
+        return f.isDirectory() ? f : null;
+    }
+
+    /** ブラウズの入口（内部メモリ・SD カード）。 */
+    @PluginMethod
+    public void listRoots(PluginCall call) {
+        io.execute(() -> {
+            JSObject ret = new JSObject();
+            JSArray roots = new JSArray();
+            boolean allowed = Build.VERSION.SDK_INT < 30 || android.os.Environment.isExternalStorageManager();
+            ret.put("allFiles", allowed);
+            File primary = primaryRoot();
+            if (primary != null) {
+                JSObject o = new JSObject();
+                o.put("id", "primary");
+                o.put("name", "内部メモリ");
+                o.put("path", primary.getAbsolutePath());
+                o.put("uri", uriOf(primary));
+                roots.put(o);
+            }
+            /* /storage の下にある他のボリューム（SD カード・USB） */
+            try {
+                File storage = new File("/storage");
+                File[] kids = storage.listFiles();
+                if (kids != null) {
+                    Arrays.sort(kids, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+                    for (File k : kids) {
+                        if (k == null || !k.isDirectory()) continue;
+                        String n = k.getName();
+                        if ("emulated".equals(n) || "self".equals(n)) continue;
+                        JSObject o = new JSObject();
+                        o.put("id", "vol:" + n);
+                        o.put("name", n);
+                        o.put("path", k.getAbsolutePath());
+                        o.put("uri", uriOf(k));
+                        roots.put(o);
+                    }
+                }
+            } catch (Throwable ignored) {}
+            ret.put("roots", roots);
+            call.resolve(ret);
+        });
+    }
+
+    /**
+     * 1 フォルダーの中身（ファイルとフォルダー）を返す。
+     * path は内部メモリの絶対パス（/storage/emulated/0/Download など）。
+     * 危険な path（.. による脱出）は拒否する。
+     */
+    @PluginMethod
+    public void listDir(PluginCall call) {
+        String raw = call.getString("path", "");
+        final File dir = safeDir(raw);
+        if (dir == null || !dir.isDirectory()) {
+            call.reject("not a readable directory: " + raw);
+            return;
+        }
+        io.execute(() -> {
+            JSObject ret = new JSObject();
+            JSArray files = new JSArray();
+            JSArray dirs = new JSArray();
+            int skipped = 0, total = 0;
+            boolean truncated = false;
+            try {
+                File[] kids = dir.listFiles();
+                if (kids != null) {
+                    Arrays.sort(kids, (a, b) -> {
+                        boolean da = a.isDirectory(), db = b.isDirectory();
+                        if (da != db) return da ? -1 : 1;
+                        return a.getName().compareToIgnoreCase(b.getName());
+                    });
+                    for (File k : kids) {
+                        if (k == null || (k.isHidden() && !BROWSE_SHOW_HIDDEN)) { skipped++; continue; }
+                        String name = k.getName();
+                        if (isJunkForBrowse(name, k.isDirectory())) { skipped++; continue; }
+                        if (total >= MAX_BROWSE_ENTRIES) { truncated = true; break; }
+                        total++;
+                        if (k.isDirectory()) {
+                            JSObject o = new JSObject();
+                            o.put("name", name);
+                            o.put("path", k.getAbsolutePath());
+                            o.put("uri", uriOf(k));
+                            o.put("modified", k.lastModified());
+                            try { String[] l = k.list(); o.put("count", l == null ? 0 : l.length); } catch (Throwable t) { o.put("count", 0); }
+                            dirs.put(o);
+                        } else {
+                            JSObject o = new JSObject();
+                            o.put("name", name);
+                            o.put("path", k.getAbsolutePath());
+                            o.put("uri", uriOf(k));
+                            o.put("size", k.length());
+                            o.put("modified", k.lastModified());
+                            o.put("mime", guessMimeByName(name));
+                            files.put(o);
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                Logger.warn("TrkLibrary: listDir failed: " + t.getMessage());
+            }
+            ret.put("path", dir.getAbsolutePath());
+            ret.put("name", dir.getName().isEmpty() ? "内部メモリ" : dir.getName());
+            ret.put("parent", dir.getParent());
+            ret.put("dirs", dirs);
+            ret.put("files", files);
+            ret.put("skipped", skipped);
+            ret.put("truncated", truncated);
+            call.resolve(ret);
+        });
+    }
+
+    private static final int MAX_BROWSE_ENTRIES = 2000;
+    /* 隠しファイル（.nomedia など）は標準では出さない。設定で出す（JS の browse 引数ではなく定数で切替）。 */
+    private static final boolean BROWSE_SHOW_HIDDEN = false;
+
+    /** 端末や PC が勝手に作るファイル（TrkFilesPlugin.isJunk と同じ規約）＋ブラウズ専用の除外。 */
+    private static final Set<String> BROWSE_JUNK_FILES = new HashSet<>(Arrays.asList(
+        "thumbs.db", "ehthumbs.db", "desktop.ini"
+    ));
+    private static final Set<String> BROWSE_JUNK_DIRS = new HashSet<>(Arrays.asList(
+        "android", "__macosx", "$recycle.bin", "lost.dir"
+    ));
+
+    private static boolean isJunkForBrowse(String name, boolean dir) {
+        if (name == null || name.isEmpty()) return true;
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (dir) return BROWSE_JUNK_DIRS.contains(lower);
+        return BROWSE_JUNK_FILES.contains(lower);
+    }
+
+    /** ".." で外へ出ようとする path を弾いたうえで File にする（存在は呼び出し側で確認）。 */
+    static File safeDir(String raw) {
+        if (raw == null) return null;
+        String p = raw.trim();
+        if (p.isEmpty()) p = "/storage/emulated/0";
+        if (p.contains("..")) return null;
+        File f = new File(p);
+        try {
+            String canon = f.getCanonicalPath();
+            if (!canon.startsWith("/storage") && !canon.startsWith("/sdcard") && !canon.startsWith("/mnt")) return null;
+            return new File(canon);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 端末側のファイル → TrkFileServer / readFile が読める content:// URI。 */
+    private String uriOf(File f) {
+        try {
+            return Uri.fromFile(f).toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** 拡張子から MIME（TrkFileServer の guessMime と同じ方針＋ブラウズ用の追加）。 */
+    static String guessMimeByName(String name) {
+        String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".flac")) return "audio/flac";
+        if (lower.endsWith(".m4a") || lower.endsWith(".aac")) return "audio/mp4";
+        if (lower.endsWith(".mp3")) return "audio/mpeg";
+        if (lower.endsWith(".ogg") || lower.endsWith(".oga") || lower.endsWith(".opus")) return "audio/ogg";
+        if (lower.endsWith(".wav")) return "audio/wav";
+        if (lower.endsWith(".mka") || lower.endsWith(".mkv")) return "video/x-matroska";
+        if (lower.endsWith(".webm") || lower.endsWith(".weba")) return "video/webm";
+        if (lower.endsWith(".mp4") || lower.endsWith(".m4v")) return "video/mp4";
+        if (lower.endsWith(".avi")) return "video/x-msvideo";
+        if (lower.endsWith(".mpg") || lower.endsWith(".mpeg")) return "video/mpeg";
+        if (lower.endsWith(".ts") || lower.endsWith(".m2ts")) return "video/mp2t";
+        if (lower.endsWith(".m3u") || lower.endsWith(".m3u8")) return "audio/x-mpegurl";
+        if (lower.endsWith(".cue")) return "application/x-cue";
+        if (lower.endsWith(".lrc") || lower.endsWith(".txt")) return "text/plain";
+        if (lower.endsWith(".srt")) return "application/x-subrip";
+        if (lower.endsWith(".vtt")) return "text/vtt";
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".png")) return "image/png";
+        return "application/octet-stream";
     }
 
     /* ---------------- 「アプリで開く」と共有 ---------------- */

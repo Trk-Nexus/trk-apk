@@ -19,6 +19,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(TrkPlayerPlugin.class);
         // 2026-11-28 決定1・2：端末の曲（MediaStore）と「アプリで開く」
         registerPlugin(TrkLibraryPlugin.class);
+        // 2026-11-28：画面の向き（動画の全画面・ゲーム中に横画面へ固定）と常時点灯
+        registerPlugin(TrkDisplayPlugin.class);
         // chrome://inspect でのデバッグは debug ビルドだけ（リリースでは無効）。
         boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         WebView.setWebContentsDebuggingEnabled(debuggable);
