@@ -251,5 +251,17 @@ try {
   console.log("  skip - mobile-web/index.html 未生成（prepare 後に再実行してください）");
 }
 
+/* 13) M3-P1: プレイヤーバックエンドの選択と native 土台の存在 */
+assert(T.playerBackend === "web", "playerBackend の既定は web（現状の <audio> 再生を維持）");
+assert(T.setPlayerBackend("native") === "native" && T.playerBackend === "native", "native（ExoPlayer）へ切り替えられる");
+assert(T.setPlayerBackend("bogus") === "web" && T.playerBackend === "web", "不正値は web にフォールバック");
+T.setPlayerBackend("web");
+const gradleSrc = readFileSync(join(root, "android", "app", "build.gradle"), "utf8");
+assert(/media3-exoplayer/.test(gradleSrc), "build.gradle に media3-exoplayer が宣言されている");
+const playerSrc = readFileSync(join(root, "android", "app", "src", "main", "java", "com", "trk", "agrg", "TrkPlayerPlugin.java"), "utf8");
+assert(/CapacitorPlugin\(name = "TrkPlayer"\)/.test(playerSrc) && /ExoPlayer\.Builder/.test(playerSrc), "TrkPlayerPlugin が ExoPlayer をビルドする");
+const mainSrc = readFileSync(join(root, "android", "app", "src", "main", "java", "com", "trk", "agrg", "MainActivity.java"), "utf8");
+assert(/registerPlugin\(TrkPlayerPlugin\.class\)/.test(mainSrc), "MainActivity が TrkPlayerPlugin を登録");
+
 console.log(failed ? `\n${failed} test(s) FAILED` : "\nall tests passed");
 process.exit(failed ? 1 : 0);

@@ -4,6 +4,16 @@
 > プレイヤーモードの音声出力・デコードを Media3（ExoPlayer）へ、
 > ゲーム・効果・スペクトラムは WebView のまま（レビュー「真ん中の実装」案）。
 
+**実装ステータス**
+- ✅ **P1 完了（2026-11-28）**: `media3-exoplayer:1.11.1`（variables.gradle/app build.gradle）、
+  `TrkPlayerPlugin`（load/play/pause/seek/stop/getStatus・state イベント250msポーリング・mainスレッド規約）、
+  `TrkNative.playerBackend`（既定 `"web"`／`setPlayerBackend("native")`）、MainActivity 登録、
+  テスト +6（計52）。**既定 web = 現状の再生を完全維持**（native は休止）。
+  `media3-session` は P2（`TrkMediaService` 統合）で追加。
+- ⬜ P2: `<audio>` プロキシ化でプレイヤーモードを native へ
+- ⬜ P3: 実機検証（原因6コーデック含む）
+- ⬜ P4（任意）
+
 ## 1. なぜ移行するか
 
 | 問題（レビュー原因6ほか） | WebView `<audio>` | Media3 |

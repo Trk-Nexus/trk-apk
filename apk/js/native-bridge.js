@@ -697,6 +697,16 @@
     }
   }
 
+  /* ================= M3-P1: メディアプレーラーのバックエンド選択（既定 web） =================
+   * 設計: docs/MEDIA3-MIGRATION.md。プレイヤーモードの音声出力を
+   * web（<audio>＝既定・現状維持）と native（ExoPlayer/TrkPlayerPlugin）で選ぶ。
+   * P1 では API と既定値のみ提供（native へ実際に切り替える要素プロキシは P2）。 */
+  let playerBackend = "web";
+  function setPlayerBackend(mode) {
+    playerBackend = (mode === "native") ? "native" : "web";
+    return playerBackend;
+  }
+
   /* ================= URL.createObjectURL / revokeObjectURL のパッチ ================= */
 
   const origCreate = URL.createObjectURL.bind(URL);
@@ -828,6 +838,9 @@
        「配信が届いているか」をその場で判定できる。 */
     isLazyFile,
     lockKeepShared: lockKeepSharedSetting,   /* M2.6b: テストから core.settings.libKeepShared を固定できる */
+    /* M3-P1: "web"（既定＝<audio>）/ "native"（ExoPlayer・P2 で有効化） */
+    get playerBackend() { return playerBackend; },
+    setPlayerBackend,
     async selfTest() {
       const out = {
         available,
