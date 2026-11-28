@@ -131,6 +131,11 @@ trk/tools/prepare-mobile-web.mjs ──► trk/mobile-web/
         MediaCodec が使える曲は端末・使えない曲は FFmpeg（ALAC/AC3/DTS/TrueHD/MP1/2/3 他17種）。
         Maven 非公開のため `android/media3-ffmpeg/` にソース同梱・CI で NDK r26b+FFmpeg6.0 を自前ビルド。
         MIME ヒント（`m=` → `MediaItem.setMimeType`）で抽出器選択も固定化）
+  - [x] P2.2: **再生形式セレクタ**（設定「オプション」に ExoPlayer／FFmpeg／**Media3 FFmpeg 拡張（既定）**、
+        `TrkPlayer.setDecoderMode`＝OFF/PREFER/ON・位置維持で再生成・localStorage+SharedPreferences 同期）
+        ＋ **Download フォルダ追加**（`addDownloadFolder`＝永続付与→失敗時は startIn=downloads の1タップピッカー、
+        上流登録簿へ同式で載せて永続）＋ **🎬動画判別**（musicフォルダの .mp4/.webm/.mov に video フラグ補完。
+        テスト計91）
   - [ ] P3: 実機検証（原因6 コーデック ALAC/AC3/MPEG-2/ProRes・効果なし運用の可否・通知/ロック画面）
   - [ ] P4（任意）: プレイヤー効果の取り込み方針・2プレイヤー crossfade・デコーダ追加の要否
 - [x] **フォアグラウンドサービス**（`FOREGROUND_SERVICE_MEDIA_PLAYBACK`）でバックグラウンド再生を維持

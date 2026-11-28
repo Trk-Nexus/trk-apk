@@ -711,7 +711,37 @@
   function setPlayerBackend(mode) {
     playerBackend = (mode === "native") ? "native" : "web";
     try { if (typeof localStorage !== "undefined" && localStorage) localStorage.setItem(TRK_BACKEND_KEY, playerBackend); } catch (_) { /* noop */ }
+    syncDecoderPicker();
+    /* 再生形式の選択を Java 側へ確実に揃える（localStorage と SharedPreferences の二重保存の齟齬防止） */
+    if (playerBackend === "native") setPlayerDecoder(playerDecoder);
     return playerBackend;
+  }
+
+  /* ================= M3-P2.2: 再生形式（設定「オプション」の「再生形式」欄） =================
+   * exoplayer … 端末 MediaCodec のみ（軽量）
+   * ffmpeg     … FFmpeg ソフトデコード優先
+   * ffmpeg_ext … 端末優先＋FFmpeg フォールバック（＝Media3 FFmpeg 拡張・既定）
+   * 保存先は localStorage。Java 側は SharedPreferences（setDecoderMode が両方書く）。 */
+  const TRK_DECODER_KEY = "trk_player_decoder";
+  const TRK_DECODER_MODES = ["exoplayer", "ffmpeg", "ffmpeg_ext"];
+  let playerDecoder = "ffmpeg_ext";
+  try {
+    if (typeof localStorage !== "undefined" && localStorage) {
+      const v = localStorage.getItem(TRK_DECODER_KEY);
+      if (v && TRK_DECODER_MODES.indexOf(v) >= 0) playerDecoder = v;
+    }
+  } catch (_) { /* noop */ }
+
+  function setPlayerDecoder(mode) {
+    if (TRK_DECODER_MODES.indexOf(mode) < 0) throw new Error("invalid decoder mode: " + mode);
+    playerDecoder = mode;
+    try { if (typeof localStorage !== "undefined" && localStorage) localStorage.setItem(TRK_DECODER_KEY, mode); } catch (_) { /* noop */ }
+    syncDecoderPicker();
+    const p = trkPlayerPlugin();
+    if (p && typeof p.setDecoderMode === "function") {
+      Promise.resolve(p.setDecoderMode({ mode })).catch(() => { /* noop */ });
+    }
+    return playerDecoder;
   }
 
   /* ---- P2: src 文字列 → content:// URI（/trk-file URL の逆変換） ---- */
@@ -928,14 +958,14 @@
   /* ================= showDirectoryPicker（SAF 実装） ================= */
 
   if (available) {
-    window.showDirectoryPicker = async function () {
+    window.showDirectoryPicker = async function (options) {
       const native = trkNative();
       if (!native) {
         const e = new Error("TrkFiles unavailable");
         e.name = "NotSupportedError";
         throw e;
       }
-      const res = await native.pickFolder();
+      const res = await native.pickFolder(options && options.startIn ? { startIn: String(options.startIn) } : {});
       if (!res || res.canceled) {
         const e = new Error("canceled");
         e.name = "AbortError";
@@ -950,6 +980,196 @@
       const name = String(res.name || "Folder");
       return { kind: "directory", name, __trkNativeDir: res.uri, __trkNativePath: name };
     };
+  }
+
+  /* ================= M3-P2.2: 設定UI・Download追加・🎬動画フラグ補完 ================= */
+  const TRK_MV_EXTRA_EXT = ["mp4", "webm", "mov"];   /* 上流 VIDEO_ONLY_EXT に無い動画コンテナ */
+  const TRK_DECODER_HINTS = {
+    exoplayer: "端末の MediaCodec だけを使う軽量モード。再生できるコーデックは端末側に限られます。",
+    ffmpeg: "FFmpeg のソフトデコードを優先して使います（対応コーデックが広く、端末の不調に強い）。",
+    ffmpeg_ext: "端末の MediaCodec を優先し、対応外のコーデックを FFmpeg が受けます（推奨・既定＝Media3 FFmpeg 拡張）。"
+  };
+
+  function markMvSongs() {
+    /* library.js の folderSongs（グローバル let）の video フラグを補完する。
+       上流は .mkv/.mpg 等の VIDEO_ONLY_EXT だけ 🎬 を付けるので、music フォルダの
+       .mp4/.webm/.mov の「動画付きの曲」（MV 等）が素通しになっていた → ここで判別できるようにする。
+       video=true にすると上流の 🎬 行表示・字幕読み込み（subsAllowed）・動画扱いが有効になる。 */
+    try {
+      if (typeof folderSongs === "undefined" || !folderSongs) return false;
+      let ch = false;
+      for (const it of folderSongs) {
+        if (!it || it.video) continue;
+        const name = String((it.file && it.file.name) || it.base || it.title || "");
+        const dot = name.lastIndexOf(".");
+        const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+        if (TRK_MV_EXTRA_EXT.indexOf(ext) >= 0) { it.video = true; ch = true; }
+      }
+      if (ch && typeof renderLib === "function") renderLib();
+      return ch;
+    } catch (_) { return false; }
+  }
+
+  function wrapIngestFolder() {
+    /* 上流 ingestFolder（関数宣言＝window に生じる）を差し替え、スキャンのたびに動画フラグを補完。 */
+    try {
+      if (typeof window.ingestFolder !== "function" || window.__trkIngestWrapped) return;
+      const orig = window.ingestFolder;
+      window.ingestFolder = function () {
+        const r = orig.apply(this, arguments);
+        try { markMvSongs(); } catch (_) { /* noop */ }
+        return r;
+      };
+      window.__trkIngestWrapped = true;
+    } catch (_) { /* noop */ }
+  }
+
+  function syncDecoderPicker() {
+    try {
+      if (typeof document === "undefined" || !document || typeof document.getElementById !== "function") return;
+      const seg = document.getElementById("trkDecoderPicker");
+      if (seg && typeof seg.querySelectorAll === "function") {
+        for (const b of seg.querySelectorAll("button[data-decoder]")) {
+          const on = b.dataset.decoder === playerDecoder;
+          b.classList.toggle("selected", on);
+          b.setAttribute("aria-pressed", String(on));
+        }
+      }
+      const hint = document.getElementById("trkDecoderHint");
+      if (hint) {
+        hint.textContent = (TRK_DECODER_HINTS[playerDecoder] || "") + (playerBackend === "web"
+          ? " ※現在は web 再生のため、ネイティブ再生（プレイヤーモード）で適用されます。"
+          : "");
+      }
+    } catch (_) { /* noop */ }
+  }
+
+  function injectDecoderPicker() {
+    /* 設定「オプション」（secOptions パネル）の先頭に「再生形式」欄を足す（上流は無改修）。 */
+    try {
+      if (!document || typeof document.querySelector !== "function" || typeof document.createElement !== "function") return;
+      if (typeof document.getElementById === "function" && document.getElementById("trkDecoderPicker")) return;
+      const summary = document.querySelector('#settingsScreen details.panel summary[data-i18n="secOptions"]');
+      const panel = summary && summary.parentElement;
+      if (!panel || typeof panel.insertBefore !== "function") return;
+      const labels = { exoplayer: "ExoPlayer", ffmpeg: "FFmpeg", ffmpeg_ext: "Media3 FFmpeg 拡張" };
+      const box = document.createElement("div");
+      box.id = "trkDecoderBox";
+      const h = document.createElement("h3");
+      h.textContent = "再生形式";
+      const seg = document.createElement("div");
+      seg.className = "seg";
+      seg.id = "trkDecoderPicker";
+      seg.setAttribute("role", "group");
+      seg.setAttribute("aria-label", "再生形式");
+      for (const m of TRK_DECODER_MODES) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.dataset.decoder = m;
+        b.textContent = labels[m];
+        b.addEventListener("click", () => {
+          try { setPlayerDecoder(m); } catch (_) { /* noop */ }
+          syncDecoderPicker();
+        });
+        seg.append(b);
+      }
+      const hint = document.createElement("div");
+      hint.className = "hint";
+      hint.id = "trkDecoderHint";
+      box.append(h, seg, hint);
+      panel.insertBefore(box, panel.children[1] || null);
+      syncDecoderPicker();
+    } catch (_) { /* noop */ }
+  }
+
+  async function addDownloadFolderFlow() {
+    /* 設定「共有フォルダ」の「📥 Download を追加」:
+       ① Java.addDownloadFolder()＝primary:Download への永続付与を試みる（成功なら1タップ不要）
+       ② 弾かれたら startIn=downloads の SAF ピッカー（1回のタップで永続許可）
+       ③ 上流 addSharedFolder と同式で登録簿へ載せる（IndexedDB 永続・次回起動でも自動読み込み） */
+    const setStatus = (key, vars) => {
+      try { if (typeof core !== "undefined" && core) core.setStatus("libShareStatus", key, vars || {}); } catch (_) { /* noop */ }
+    };
+    const native = trkNative();
+    if (!native) return;
+    let handle = null;
+    try {
+      const r = await native.addDownloadFolder();
+      if (r && r.granted && r.uri) {
+        const name = String(r.name || "Download");
+        handle = { kind: "directory", name, __trkNativeDir: r.uri, __trkNativePath: name };
+      }
+    } catch (_) { /* noop */ }
+    if (!handle) {
+      try {
+        const res = await native.pickFolder({ startIn: "downloads" });
+        if (!res || res.canceled || !res.uri) return;   /* キャンセルは何もしない */
+        treeCache.delete(res.uri);
+        const name = String(res.name || "Download");
+        handle = { kind: "directory", name, __trkNativeDir: res.uri, __trkNativePath: name };
+      } catch (_) {
+        setStatus("libShareDenied");
+        return;
+      }
+    }
+    try {
+      for (const f of sharedFolders) {
+        if (await sameFolder(f.handle, handle)) {
+          setStatus("libShareAlready", { name: handle.name });
+          await readSharedFolders();
+          return;
+        }
+      }
+      if (sharedFolders.length >= FOLDER_KIND_MAX) {
+        setStatus("libShareFolderMax", { max: FOLDER_KIND_MAX });
+        return;
+      }
+      sharedFolders.push({
+        id: `music:${handle.name}:${Date.now().toString(36)}`,
+        name: handle.name, kind: "music", handle, addedAt: Date.now(), label: ""
+      });
+      sharedLabels = sharedFolders.map((f, i) => sharedFolderLabel(f, i));
+      shareRemembered = true;
+      await saveSharedFolders();
+      await readSharedFolders();
+      setStatus("libShareAdded", { name: handle.name, folders: sharedFolders.length });
+    } catch (e) {
+      console.error(e);
+      try { if (typeof core !== "undefined" && core) core.setStatus("libStatus", "libShareDenied"); } catch (_) { /* noop */ }
+    }
+  }
+
+  function injectDownloadShareButton() {
+    try {
+      if (!document || typeof document.getElementById !== "function" || typeof document.createElement !== "function") return;
+      if (document.getElementById("trkDownloadShareBtn")) return;
+      const anchor = document.getElementById("libShareVideoBtn") || document.getElementById("libShareSettingsBtn");
+      if (!anchor || typeof anchor.insertAdjacentElement !== "function") return;
+      const b = document.createElement("button");
+      b.id = "trkDownloadShareBtn";
+      b.type = "button";
+      b.textContent = "📥 Download を追加";
+      b.title = "Download フォルダを共有フォルダに追加（読み取りは1回だけ許可）";
+      b.addEventListener("click", () => { addDownloadFolderFlow(); });
+      anchor.insertAdjacentElement("afterend", b);
+    } catch (_) { /* noop */ }
+  }
+
+  function installApkOptionUi() {
+    try { wrapIngestFolder(); } catch (_) { /* noop */ }
+    try { markMvSongs(); } catch (_) { /* noop */ }
+    try { injectDecoderPicker(); } catch (_) { /* noop */ }
+    try { injectDownloadShareButton(); } catch (_) { /* noop */ }
+    try { syncDecoderPicker(); } catch (_) { /* noop */ }
+    /* localStorage と Java SharedPreferences の二重保存を揃える */
+    try { setPlayerDecoder(playerDecoder); } catch (_) { /* noop */ }
+  }
+  if (typeof document !== "undefined" && document) {
+    if (document.readyState === "loading" && typeof document.addEventListener === "function") {
+      document.addEventListener("DOMContentLoaded", installApkOptionUi, { once: true });
+    } else {
+      installApkOptionUi();
+    }
   }
 
   /* ================= 外部へ出す API ================= */
@@ -1039,6 +1259,12 @@
     /* M3-P1/P2: "web"（既定）/ "native"（ExoPlayer・プレイヤーモード中のみ切替） */
     get playerBackend() { return playerBackend; },
     setPlayerBackend,
+    /* M3-P2.2: 再生形式（exoplayer / ffmpeg / ffmpeg_ext＝既定） */
+    get playerDecoder() { return playerDecoder; },
+    setPlayerDecoder,
+    /* M3-P2.2: Download フォルダの追加（①永続付与 ②1タップピッカー）＋動画フラグ補完 */
+    addDownloadFolder: addDownloadFolderFlow,
+    markMvSongs,
     srcToNativeUri,               /* P2: /trk-file URL → content:// URI（テスト用に公開） */
     installVideoFacadeOn,         /* P2: core.video へのフェアシード設置（テスト用に公開） */
     async selfTest() {

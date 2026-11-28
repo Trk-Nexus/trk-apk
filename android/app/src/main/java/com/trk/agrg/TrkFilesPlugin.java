@@ -213,14 +213,97 @@ public class TrkFilesPlugin extends Plugin {
 
     /* ---------------- SAF：フォルダ選択と永続化 ---------------- */
 
+    /** M3-P2.2: startIn（標準フォルダ）→ ピッカーの初期位置ドキュメント ID。 */
+    private static String initialDocId(String startIn) {
+        switch (startIn) {
+            case "downloads": return "primary:Download";
+            case "music": return "primary:Music";
+            case "pictures": return "primary:Pictures";
+            case "videos": return "primary:Movies";
+            case "documents": return "primary:Documents";
+            case "dcim": return "primary:DCIM";
+            default: return null;
+        }
+    }
+
     @PluginMethod
     public void pickFolder(PluginCall call) {
         try {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            /* M3-P2.2: showDirectoryPicker({startIn}) をそのまま初期位置へ（API26+）。
+               上流の startIn:"music"/"videos"/"pictures"・APK の Download 追加が該当。 */
+            String startIn = call.getString("startIn");
+            if (Build.VERSION.SDK_INT >= 26 && startIn != null && !startIn.isEmpty()) {
+                String docId = initialDocId(startIn);
+                if (docId != null) {
+                    intent.putExtra(
+                        DocumentsContract.EXTRA_INITIAL_URI,
+                        Uri.parse("content://com.android.externalstorage.documents/document/" + Uri.encode(docId))
+                    );
+                }
+            }
             startActivityForResult(call, intent, "onFolderPicked");
         } catch (Exception e) {
             call.reject("folder picker failed: " + e.getMessage());
+        }
+    }
+
+    /**
+     * M3-P2.2：Download フォルダを追加する（設定の共有フォルダ欄「📥 Download を追加」から）。
+     * ① 自前で primary:Download のツリー URI に永続付与を試み、実際に読めるか確認。
+     * ② 端末によっては①が弾かれる → granted:false を返し、JS 側が startIn=downloads の
+     *    ピッカーを開く（1回タップで許可＝以降は永続）。
+     */
+    @PluginMethod
+    public void addDownloadFolder(PluginCall call) {
+        io.execute(() -> {
+            String[] candidates = { "primary:Download", "primary:download" };
+            for (String docId : candidates) {
+                Uri tree = Uri.parse("content://com.android.externalstorage.documents/tree/" + Uri.encode(docId));
+                try {
+                    getContext().getContentResolver().takePersistableUriPermission(
+                        tree, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    );
+                } catch (Throwable ignored) {
+                    /* 付与できなくても読み取り確認で通る場合がある（全ファイルアクセス環境など） */
+                }
+                if (!canQueryTree(tree)) continue;
+                String treeStr = tree.toString();
+                JSONArray arr = loadFolderPrefs();
+                boolean known = false;
+                try {
+                    for (int i = 0; i < arr.length(); i++) {
+                        if (treeStr.equals(arr.getJSONObject(i).optString("uri"))) { known = true; break; }
+                    }
+                } catch (Throwable ignored) {}
+                if (!known) saveFolder(tree, "Download");
+                JSObject ret = new JSObject();
+                ret.put("granted", true);
+                ret.put("uri", treeStr);
+                ret.put("name", "Download");
+                ret.put("known", known);
+                call.resolve(ret);
+                return;
+            }
+            JSObject ret = new JSObject();
+            ret.put("granted", false);
+            call.resolve(ret);
+        });
+    }
+
+    private boolean canQueryTree(Uri tree) {
+        try {
+            String docId = DocumentsContract.getTreeDocumentId(tree);
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId);
+            Cursor c = getContext().getContentResolver().query(
+                children, new String[] { DocumentsContract.Document.COLUMN_DOCUMENT_ID }, null, null, null
+            );
+            if (c == null) return false;
+            c.close();
+            return true;
+        } catch (Throwable t) {
+            return false;
         }
     }
 

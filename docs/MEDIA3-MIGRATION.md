@@ -37,6 +37,26 @@
     → `MediaItem.setMimeType` で抽出器・レンダラ選択を固定化（試行錯誤による失敗を削減）
   - ライセンス: 同梱コード Apache-2.0 / FFmpeg（GPL ビルド）は trk の GPL-3.0 と互換
 - ⬜ P3: 実機検証（原因6コーデック含む・下の既知の制限も確認）
+- ✅ **P2.2: 再生形式セレクタ＋Download 追加＋🎬動画判別（2026-11-28）**
+  - **設定「オプション」に「再生形式」欄**（APK オーバーレイが注入・上流無改修）
+    | 選択肢 | 挙動（`DefaultRenderersFactory`） |
+    |---|---|
+    | **Media3 FFmpeg 拡張（既定）** | `EXTENSION_RENDERER_MODE_ON`＝端末 MediaCodec 優先・対応外を FFmpeg が受ける |
+    | ExoPlayer | `OFF`＝端末デコーダのみ（軽量・対応コーデック限定） |
+    | FFmpeg | `PREFER`＝FFmpeg ソフトデコード優先（ビルドに無い h264/hevc 等は supportsFormat が拒否し映像は自動で端末へ） |
+    - 保存: JS=`localStorage trk_player_decoder` / Java=`SharedPreferences trk_player.decoderMode`（`TrkPlayer.setDecoderMode` が両方書く＝齟齬なし）
+    - 再生中に変更しても位置・再生状態を保ったままプレイヤーを再生成
+    - `setEnableDecoderFallback(true)` は全モードで有効
+  - **Download フォルダの読み取り追加**（設定「共有フォルダ」の「📥 Download を追加」）
+    - ① `TrkFiles.addDownloadFolder()`＝`primary:Download` ツリーへの永続付与を試み、実際にクエリできるか確認
+    - ② 端末によっては①が弾かれる → `startIn:"downloads"` の SAF ピッカー（`EXTRA_INITIAL_URI`・API26+）を1回だけ開く
+    - ③ 上流 `addSharedFolder` と同式で登録簿（IndexedDB）へ＝次回起動も自動読み込み
+    - `showDirectoryPicker({startIn})` は全フォルダで初期位置が効く（music/videos/pictures 等）
+  - **music フォルダの動画付きの曲の判別**: 上流 `VIDEO_ONLY_EXT`（.mkv/.mpg 等）は 🎬 を付けるが
+    **.mp4/.webm/.mov が素通し**だった → APK が `ingestFolder` を包んで `video:true` を補完
+    （行の 🎬 表示・字幕読み込み `subsAllowed`・動画扱いが有効になる）
+  - テスト **91/91**（section15: 再生形式の保存/切替/不正値/バックエンド同期・markMvSongs の安全動作）
+
 - ⬜ P4（任意）
 
 **P2 既知の制限（native バックエンド有効時・P3/P4 で扱う）**
