@@ -213,6 +213,42 @@ public class TrkPlayerPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void setVolume(PluginCall call) {
+        Double vol = call.getDouble("volume");
+        if (vol == null) {
+            call.reject("volume required");
+            return;
+        }
+        final float f = (float) Math.max(0.0, Math.min(1.0, vol));
+        main.post(() -> {
+            try {
+                ensurePlayer().setVolume(f);
+                resolveOk(call);
+            } catch (Throwable t) {
+                call.reject("setVolume failed: " + t.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void setPlaybackRate(PluginCall call) {
+        Double rate = call.getDouble("rate");
+        if (rate == null) {
+            call.reject("rate required");
+            return;
+        }
+        final float f = (float) Math.max(0.05, Math.min(8.0, rate));
+        main.post(() -> {
+            try {
+                ensurePlayer().setPlaybackSpeed(f);
+                resolveOk(call);
+            } catch (Throwable t) {
+                call.reject("setPlaybackRate failed: " + t.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
     public void getStatus(PluginCall call) {
         main.post(() -> {
             try {

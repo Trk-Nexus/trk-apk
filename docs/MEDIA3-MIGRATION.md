@@ -10,9 +10,24 @@
   `TrkNative.playerBackend`（既定 `"web"`／`setPlayerBackend("native")`）、MainActivity 登録、
   テスト +6（計52）。**既定 web = 現状の再生を完全維持**（native は休止）。
   `media3-session` は P2（`TrkMediaService` 統合）で追加。
-- ⬜ P2: `<audio>` プロキシ化でプレイヤーモードを native へ
-- ⬜ P3: 実機検証（原因6コーデック含む）
+- ✅ **P2 完了（2026-11-28）**: `core.video`（`<video id=video>`）の**インプレース・フェアシード**。
+  条件は `playerBackend==="native"`（localStorage `trk_player_backend` に永続）かつ
+  プレイヤーモード `_trkMediaPlayerMode` 中のみ＝**ゲーム・選曲プレビュー・動画は WebView 従来どおり**。
+  - src 設定で `/trk-file?u=content://` を逆変換して `TrkPlayer.load`。blob: 等は web 素通し
+  - `loadedmetadata`/`canplay`/`play`/`playing`/`pause`/`timeupdate`/`ended`/`error`/`seeked` を擬似発火
+    （`media.js` の読み込み待ち promise・`videoReady`・自動スキップがそのまま機能する）
+  - `currentTime/volume/muted/playbackRate/duration/paused/ended/readyState/error` を native 状態から提供
+    （`TrkPlayerPlugin` に `setVolume`/`setPlaybackRate` を追加）
+  - **native 失敗・8秒タイムアウト → web フォールバック**（`error` イベント → 上流の理由表示・自動スキップ）
+  - 有効化: コンソール `await TrkNative.setPlayerBackend("native")`（P3 の実機検証用・再起動後も維持）
+- ⬜ P3: 実機検証（原因6コーデック含む・下の既知の制限も確認）
 - ⬜ P4（任意）
+
+**P2 既知の制限（native バックエンド有効時・P3/P4 で扱う）**
+- プレイヤーの効果・スペクトラムは無音（WebView を通らない＝設計どおり。必要性は実機で確認）
+- gapless・クロスフェード（既定OFF）・逆再生は native 非対応（挙動は未保証）
+- プレイヤー以外（ゲーム BGM・選曲プレビュー・動画）は web のまま＝影響なし
+- enable は `setPlayerBackend("native")`。戻すは `setPlayerBackend("web")`（即時・次曲から web）
 
 ## 1. なぜ移行するか
 
