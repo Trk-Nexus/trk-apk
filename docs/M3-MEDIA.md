@@ -25,7 +25,7 @@ Capacitor.Plugins.TrkMedia.setState(...)          ← TrkMediaPlugin.java
    ▼
 TrkMediaService（フォアグラウンドサービス・mediaPlayback）
    ├─ android.media.session.MediaSession（通知・ロック画面・BT の操作を受け）
-   ├─ Notification（androidx.media の MediaStyle・曲名/アート/前・再生/次）
+   ├─ Notification（素の通知＋前・再生/停止・次の3ボタン・曲名/アート）
    ├─ 音声フォーカス（AudioFocusRequest）
    └─ PARTIAL_WAKE_LOCK（再生中のみ）
    ▲
@@ -53,6 +53,8 @@ TrkMediaService（フォアグラウンドサービス・mediaPlayback）
 | 通知の要求タイミング | **最初の再生時に1回だけ**（`maybeRequestNotify`） | 権限の文脈が「再生＝通知」で最も自然。リピート要求はしない |
 | 画面消灯 | 再生中のみ `PARTIAL_WAKE_LOCK`（画面は消える・CPU は維持） | 音は続行、省電力。Web 側の Wake Lock とは二重化 |
 | アート | JS 側で 512px に縮小してから base64（>400KB は縮小、>1.5MB は送らない） | 通知の large icon は小さいので無駄にビットマップを渡さない |
+| 通知のスタイル | **素の通知＋3ボタン**（androidx の MediaStyle は不使用・依存追加なし） | クイック設定/ロック画面のメディア操作は**アクティブな MediaSession が OS 側に出す**ので操作系は影響しない。見た目の磨き込みは M4 で検討（依存を検証してから） |
+| プラットフォームのアート鍵 | `METADATA_KEY_ART` ＋互換リテラル `"android.media.metadata.ARTWORK"` を両方セット | プラットフォームには `METADATA_KEY_ARTWORK` 定数が無い（AOSP 確認済み）。androidx 側の読取には文字列 ARTWORK キーが効く |
 
 ## 3. 触ったファイル
 
@@ -63,7 +65,7 @@ TrkMediaService（フォアグラウンドサービス・mediaPlayback）
 | `android/.../TrkMediaButtonReceiver.java` | 通知ボタンの受け口 |
 | `android/.../MainActivity.java` | `registerPlugin(TrkMediaPlugin)` |
 | `android/app/src/main/AndroidManifest.xml` | `<service mediaPlayback>` ＋ `<receiver>` |
-| `android/variables.gradle` / `app/build.gradle` | `androidx.media:media:1.7.0`（MediaStyle） |
+| `android/variables.gradle` / `app/build.gradle` | 変更なし（**依存追加なし**＝プラットフォームの `android.media.session` で完結） |
 | `apk/js/native-bridge.js` | mediaSession シム・アート変換・権限トリガ |
 | `tools/prepare-mobile-web.mjs` | 注入位置を「最初の js スクリプト前」へ（fx-dock の load 時キャプチャ対策） |
 | `tools/test-native-bridge.mjs` | シムの単体テスト（送信内容・ディスパッチ・注入順序） |
