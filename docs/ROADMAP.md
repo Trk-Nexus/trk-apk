@@ -104,7 +104,7 @@ trk/tools/prepare-mobile-web.mjs ──► trk/mobile-web/
 | 5 | 走査が Thumbs.db/cover で3000件キャップ → リスト打ち切り | `isJunk()`（Thumbs.db・desktop.ini・AlbumArt_{…}.jpg・__MACOSX・$RECYCLE.BIN 等）を除外＋上限6000・`truncated` 返却 | ✅（APK側。拡張子/AppleDouble はパッチBで上流も） |
 | 6 | コーデック互換（ALAC/AC3/MPEG-2/ProRes は端末依存） | 変更不要・**実機での再生確認リスト**に追加 | 📱 実機待ち |
 
-- テスト：`tools/test-native-bridge.mjs` **47/47**（M2.5の31 ＋ レビュー由来の13＋💾無効化の置換）
+- テスト：`tools/test-native-bridge.mjs` **46/46**（M2.5の31 ＋ レビュー由来の12 ＋ 💾無効化の5）
 - パッチA（trk-apk）：`2026-11-28-trk-apk-m2-6-shared-playback.patch` — 原因1・2(APK側)・3・5
 - パッチB（上流）：`2026-11-28-trk-upstream-skip-unplayable.patch` — 原因4と走査の拡張子対策
 

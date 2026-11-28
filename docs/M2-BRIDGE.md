@@ -149,7 +149,7 @@ TrkFileServer：ContentResolver / FileInputStream から Range（206）付きで
 - **走査のゴム除去（native）**：`TrkFilesPlugin.isJunk()` が Thumbs.db / desktop.ini /
   AlbumArt_{…}.jpg / `__MACOSX` / `$RECYCLE.BIN` / `System Volume Information` / `LOST.DIR` 等を
   候補・件数の双方から除外。上限 3000→**6000**（上流の走査6000件に一致）、結果に `truncated` を追加。
-- テスト：31→**47**（fetch の Range／200無視／配信停止フォールバック／50MB 読込、
+- テスト：31→**46**（fetch の Range／200無視／配信停止フォールバック／50MB 読込、
   `new File([遅延])` の互換、💾強制OFF の固定・非実体化・UI隠しを追加）。
 
 ### 7.1 APK では「💾 端末に残す」を無効化（2026-11-28 決定）
