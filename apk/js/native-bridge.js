@@ -39,6 +39,71 @@
     document.documentElement.dataset.trkNative = available ? "on" : "off";
   } catch (_) {}
 
+  /* ================= M2.5: Service Worker の無効化 =================
+   * ページの sw.js は fetch を自前で respondWith し、Capacitor の
+   * resolveServiceWorkerRequests（既定 true）経由で WebViewLocalServer へ流すため、
+   * /trk-file が TrkFileServer（自前の配信）に届かず
+   * 「この曲を再生できませんでした」になる（2026-11-28 実機報告の主因）。
+   * APK のアセットは Capacitor がローカル配信するので SW は不要 → 登録を止め、
+   * 既存の登録は起動時に消す（sw-update.js は .catch(() => {}) で拾うので reject は安全）。 */
+  (function disableServiceWorker() {
+    try {
+      if ("serviceWorker" in navigator && typeof navigator.serviceWorker.register === "function") {
+        navigator.serviceWorker.register = function () {
+          return Promise.reject(new Error("trk-apk: service worker disabled"));
+        };
+      }
+    } catch (_) { /* noop */ }
+  })();
+
+  async function evictServiceWorker() {
+    if (!("serviceWorker" in navigator)) return;
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      if (!regs.length) return;
+      for (const r of regs) {
+        try { await r.unregister(); } catch (_) { /* noop */ }
+      }
+      /* 制御中のページは unregister 後も当面コントローラが残るので1回だけリロードして外す。
+         リロード後は登録が消えているので二度目は走らない（ループしない）。 */
+      try {
+        if (!sessionStorage.getItem("trkSwEvicted")) {
+          sessionStorage.setItem("trkSwEvicted", "1");
+          location.reload();
+        }
+      } catch (_) { /* noop */ }
+    } catch (_) { /* noop */ }
+  }
+  evictServiceWorker();
+
+  /* M2.5: 起動時に自前の配信クライアント（TrkFileWebViewClient）を念のため再設置。
+     Capacitor の任意のタイミングの上書きに負けない保険（ping で確認できる）。 */
+  if (available) {
+    try {
+      const n = trkNative();
+      if (n && typeof n.installFileServer === "function") n.installFileServer();
+    } catch (_) { /* noop */ }
+  }
+
+  /* ---- M2.5: MIME 必須補完（空/汎用値だと withMimeHint が new File([plainObject]) を作る） ---- */
+  const GENERIC_MIME = /^(application\/octet-stream|binary\/octet-stream)?$/i;
+  const MIME_BY_EXT = {
+    mp3: "audio/mpeg", flac: "audio/flac", m4a: "audio/mp4", mp4: "audio/mp4",
+    aac: "audio/aac", oga: "audio/ogg", ogg: "audio/ogg", opus: "audio/ogg",
+    wav: "audio/wav", weba: "audio/webm", webm: "audio/webm", mkv: "audio/webm",
+    wma: "audio/x-ms-wma", mid: "audio/midi", midi: "audio/midi", mka: "audio/x-matroska",
+    txt: "text/plain", lrc: "text/plain", srt: "text/plain", vtt: "text/plain",
+    jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp",
+    m4v: "video/mp4", avi: "video/x-msvideo", mpg: "video/mpeg", mpeg: "video/mpeg"
+  };
+  function normalizeMime(name, mime) {
+    if (mime && !GENERIC_MIME.test(String(mime))) return String(mime);
+    const base = String(name || "").split("/").pop().split("?")[0];
+    const m = /\.([a-z0-9]+)$/i.exec(base);
+    if (m && MIME_BY_EXT[m[1].toLowerCase()]) return MIME_BY_EXT[m[1].toLowerCase()];
+    return "application/octet-stream";
+  }
+
   /* ================= 共通：ブリッジ越しのファイル読み取り ================= */
 
   function b64ToBytes(b64) {
@@ -48,32 +113,40 @@
     return out;
   }
 
-  async function readAllBytes(uri, sizeHint) {
+  async function readAllBytes(uri, sizeHint, byteOffset) {
     const native = trkNative();
     if (!native) throw new Error("TrkFiles unavailable");
+    const want = sizeHint > 0 ? sizeHint : 0;
+    if (want === 0 && sizeHint === 0) return new Uint8Array(0);
     const parts = [];
-    let offset = 0;
+    let pos = byteOffset > 0 ? byteOffset : 0;
+    let got = 0;
     for (;;) {
-      const res = await native.readFile({ uri, offset, length: CHUNK });
+      const length = want > 0 ? Math.min(CHUNK, want - got) : CHUNK;
+      const res = await native.readFile({ uri, offset: pos, length });
       const chunk = b64ToBytes(res.data || "");
       parts.push(chunk);
-      offset += chunk.length;
+      pos += chunk.length;
+      got += chunk.length;
       if (res.eof || chunk.length === 0) break;
-      if (sizeHint > 0 && offset >= sizeHint) break;
-      if (offset > MAX_BRIDGE_READ) throw new Error("file too large for bridge read");
+      if (want > 0 && got >= want) break;
+      if (got > MAX_BRIDGE_READ) throw new Error("file too large for bridge read");
     }
     const total = parts.reduce((n, p) => n + p.length, 0);
     const out = new Uint8Array(total);
-    let pos = 0;
+    let pos2 = 0;
     for (const p of parts) {
-      out.set(p, pos);
-      pos += p.length;
+      out.set(p, pos2);
+      pos2 += p.length;
     }
     return out;
   }
 
   function playbackUrl(uri, mime) {
-    return `${location.origin}/trk-file?u=${encodeURIComponent(uri)}&m=${encodeURIComponent(mime || "")}`;
+    /* MIME は必ず実体の拡張子で補完（空だと withMimeHint が中身を化かす） */
+    const name = String(uri || "").split("/").pop();
+    const m = normalizeMime(name, mime || "");
+    return `${location.origin}/trk-file?u=${encodeURIComponent(uri)}&m=${encodeURIComponent(m)}`;
   }
 
   /* ================= 走査キャッシュ ================= */
@@ -195,7 +268,7 @@
     }
     const size = Math.max(0, Number(entry.size) || 0);
     const name = String(self.name || "file");
-    const type = entry.mime || "";
+    const type = normalizeMime(name, entry.mime || "");
     if (keepSharedOn() && size > 0 && size <= MAX_MATERIALIZE) {
       const bytes = await readAllBytes(entry.uri, size);
       return new File([bytes], name, { type, lastModified: Date.now() });
@@ -207,7 +280,9 @@
   async function fileArrayBuffer(self) {
     const size = Math.max(0, Number(self.size) || 0);
     if (size > MAX_BRIDGE_READ) throw new Error("file too large for bridge read");
-    const bytes = await readAllBytes(self.__trkNativeFile, size || 0);
+    if (size === 0) return new ArrayBuffer(0);
+    const off = typeof self.__trkSliceStart === "number" && self.__trkSliceStart > 0 ? self.__trkSliceStart : 0;
+    const bytes = await readAllBytes(self.__trkNativeFile, size, off);
     return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
   }
 
@@ -221,17 +296,32 @@
     return new Blob([buf]).stream();
   }
 
-  /* Blob.slice 相当。studyIsBlob など「存在チェック」は通しつつ、
-     実際に中身を切る要求は（遅延 File には中身が無いため）明示的に拒否する。
-     画像表示は URL.createObjectURL パッチが先に返るので slice は呼ばれない。 */
+  /* Blob.slice 相当（M2.5 で全面書き換え）。
+     中身は切らず「開始オフセット __trkSliceStart を持つ遅延オブジェクト」を返す。
+     → 先頭バイト読み取り（loadMedia の失敗理由診断・解析キャッシュ鍵・タグ抽出）が
+       ネイティブ橋渡しで実際に動く。空レンジは size:0 のままで安全。
+     実体化済みの真の File（keepShared ON）には Object.prototype のゲットは
+       自プロパティの slice に負けないので本物の Blob.slice が使われる。 */
   function fileSlice(self, start, end, type) {
     const size = Math.max(0, Number(self.size) || 0);
-    const s = Math.max(0, Math.min(size, Number(start) || 0));
-    const e = end === undefined || end === null ? size : Math.max(s, Math.min(size, Number(end)));
-    if (e <= s) return { size: 0, type: type || self.type || "", __trkNativeFile: null };
-    const err = new Error("slice() of a native-backed file is not supported (read via arrayBuffer()/text())");
-    err.name = "NotSupportedError";
-    throw err;
+    let s = start === undefined || start === null ? 0 : Number(start);
+    let e = end === undefined || end === null ? size : Number(end);
+    if (!Number.isFinite(s)) s = 0;
+    if (!Number.isFinite(e)) e = size;
+    if (s < 0) s = Math.max(size + s, 0);   /* Blob 仕様：負は末尾から */
+    if (e < 0) e = Math.max(size + e, 0);
+    s = Math.max(0, Math.min(size, s));
+    e = Math.max(0, Math.min(size, e));
+    if (e < s) e = s;
+    const base = typeof self.__trkSliceStart === "number" ? self.__trkSliceStart : 0;
+    return {
+      name: self.name,
+      size: e - s,
+      type: type || self.type || "",
+      lastModified: self.lastModified,
+      __trkNativeFile: self.__trkNativeFile,
+      __trkSliceStart: base + s
+    };
   }
 
   /* ================= Object.prototype への配線（保存→復元後も動くように） ================= */
@@ -371,6 +461,65 @@
       const n = trkNative();
       if (!n) return Promise.reject(new Error("TrkFiles unavailable"));
       return n.readFile({ uri, offset: offset || 0, length: length || undefined });
+    },
+    /* ---- M2.5 診断（実機でログオフなしに原因を切り出す） ---- */
+    ping() {
+      const n = trkNative();
+      return n && typeof n.ping === "function"
+        ? n.ping()
+        : Promise.resolve({ ok: false, server: false, resolver: false });
+    },
+    installFileServer() {
+      const n = trkNative();
+      return n && typeof n.installFileServer === "function"
+        ? n.installFileServer()
+        : Promise.resolve({ ok: false });
+    },
+    /* 実機自己診断：SWコントローラの有無 → 共有フォルダ → 最初の音源1曲を
+       /trk-file から実際に fetch してバイト数と Content-Type を返す。
+       ブラウザのコンソール（chrome://inspect）で `await TrkNative.selfTest()` と打てば
+       「配信が届いているか」をその場で判定できる。 */
+    async selfTest() {
+      const out = {
+        available,
+        swDisabled: true,
+        swController: !!(navigator.serviceWorker && navigator.serviceWorker.controller)
+      };
+      try {
+        out.ping = await window.TrkNative.ping();
+      } catch (e) {
+        out.pingErr = String(e);
+      }
+      try {
+        const st = await window.TrkNative.status();
+        out.allFiles = st.allFiles;
+        out.folders = (st.folders || []).length;
+        const first = (st.folders || [])[0];
+        if (first && first.uri) {
+          const tree = await getTree(first.uri);
+          const audio = (tree.files || []).find((f) =>
+            /\.(mp3|flac|m4a|ogg|oga|opus|wav|webm|weba|mp4|m4v|mkv)$/i.test(String(f.name || ""))
+          );
+          if (audio) {
+            out.file = { name: audio.name, mime: audio.mime || "", size: audio.size };
+            const url = playbackUrl(audio.uri, audio.mime || "");
+            const res = await fetch(url, { cache: "no-store" });
+            out.status = res.status;
+            out.ctype = res.headers.get("content-type");
+            const reader = res.body && typeof res.body.getReader === "function" ? res.body.getReader() : null;
+            if (reader) {
+              const { value } = await reader.read();
+              out.headBytes = value ? value.length : 0;
+              try { await reader.cancel(); } catch (_) { /* noop */ }
+            }
+          } else {
+            out.file = null;
+          }
+        }
+      } catch (e) {
+        out.testErr = String(e);
+      }
+      return out;
     }
   };
 })();

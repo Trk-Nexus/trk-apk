@@ -73,15 +73,39 @@ trk/tools/prepare-mobile-web.mjs ──► trk/mobile-web/
 
 **完了の定義**：インストール初回に許可を1回だけ受けたら、以降の起動は無確認で曲が読める。
 
+## M2.5 — 共有曲の再生不具合の修正（2026-11-28・実機報告）
+
+実機で「ミュージックフォルダを共有」の曲だけ再生不可（`mediaPlaybackFailed`）。
+原因と対策（詳細は [`M2-BRIDGE.md`](M2-BRIDGE.md) §6）：
+
+- [x] **主因**：ページの Service Worker が `/trk-file` を拾い、Capacitor の
+      `resolveServiceWorkerRequests`（既定 true）経由でローカルサーバへ流してしまい、
+      自前の配信に届かない → **再生 URL のオリジンを `https://127.0.0.1` に変更**して
+      SW の scope 判定（origin 比較）を素通りさせる
+- [x] **副因A**：スキャン由来の MIME が空/汎用値のとき `withMimeHint` が
+      `new File([plainObject])` を作り中身が化ける → **MIME を拡張子から必ず補完**
+- [x] **副因B**：`slice()` が未実装で、先頭バイト読み取り（失敗理由の診断・解析キャッシュ鍵）が動かない
+      → **遅延 slice（`__trkSliceStart`）を実装**
+- [x] 診断の足し上げ：`TrkNative.selfTest()`（実機で fetch 検証）・`ping()`・
+      WebView デバッグ有効化（個人用。M5 のリリース前に無効化する）
+- [ ] 実機で共有曲の再生・シーク・解析が通ること（Issue #2 に追加）
+
 ## M3 — OS統合プレイヤー（VLC / Spotify 風の土台）
 
-- [ ] フォアグラウンドサービス（`FOREGROUND_SERVICE_MEDIA_PLAYBACK`）で**バックグラウンド再生を維持**
-- [ ] メディア通知（再生/停止・前後・シーク・クローズ）とメタデータ・アート表示
-  - Web 側は trk327 で MediaSession 対応済み。**WebView が Android 通知へ正しく橋渡しするか検証**し、
-    されない場合は Kotlin 側で MediaSession を受け持つ
-- [ ] ヘッドセット/Bluetooth の再生・前後キー、ロック画面操作
-- [ ] 画面消灯抑止（Web Wake Lock ＋ ネイティブ `WAKE_LOCK` の二重化）
-- [ ] 通知権限（`POST_NOTIFICATIONS`・Android 13+）を**初回起動に1回だけ**要求
+- [ ] **フォアグラウンドサービス**（`FOREGROUND_SERVICE_MEDIA_PLAYBACK`）でバックグラウンド再生を維持
+  - [ ] サービスの開始/停止を再生状態と同期（Web の play/pause → ネイティブへ橋渡しする小さなプラグインAPI）
+  - [ ] 画面オフ・他アプリ起動・メモリ圧迫での生存確認（ANR/クラッシュなし）
+  - [ ] アプリのタスク削除（スワイプ排除）時の挙動を決めて記録する
+- [ ] **メディア通知**（再生/停止・前後・シーク・クローズ）とメタデータ・アート表示
+  - Web 側は trk327 で MediaSession 対応済み。**WebView が Android 通知へ正しく橋渡しするか実機検証**
+  - されない場合は Kotlin 側で `MediaSession` + `MediaStyle` 通知を受け持つ（metadata/再生状態を JS から渡す API を追加）
+  - アート：曲アート（audio-art.js）→ ネイティブへ渡して `setLargeIcon`
+- [ ] ヘッドセット/Bluetooth の再生・前後キー、ロック画面操作（MediaSession の action handler と接続）
+- [ ] **音声フォーカス**：他アプリの音楽との競合（一時停止/再開の要求）をどう扱うか方針を決める
+- [ ] 画面消灯抑止（Web Wake Lock ＋ ネイティブ `WAKE_LOCK` の二重化・スリープ復帰の再開）
+- [ ] 通知権限（`POST_NOTIFICATIONS`・Android 13+）を**再生開始時に1回だけ**要求（API 実装済み・呼び出しをここへ）
+- [ ] 着信・通話・ヘッドセット抜きでの一時停止と、復帰方法（通知の再生ボタン）の確認
+- [ ] リリース前に WebView デバッグ（`setWebContentsDebuggingEnabled`）を見直す
 
 **完了の定義**：アプリを閉じても音が続き、通知・ロック画面・Bluetooth ボタンで操作できる。
 
@@ -91,11 +115,15 @@ trk/tools/prepare-mobile-web.mjs ──► trk/mobile-web/
 APK 固有の詰めを行う。
 
 - [ ] フルスクリーン Now Playing 画面のタッチ最適化（シークのスワイプ・音量ジェスチャ）
+- [ ] インラインのミニプレイヤー常設と、本体プレイヤー画面への突き戻し
 - [ ] 通知のアート・曲名が曲のメタデータと一致（trk327 の artwork 拡張を APK で確認）
 - [ ] 前回の続き再生・キュー操作の操作数を VLC/Spotify 基準で点検（主要操作は1タップ）
+- [ ] 上流機能への Android らしい導線（長押しメニュー・設定からの到達・シェアシート連携）
+      — 上流は直接書き換えず、**APK 側 overlay か上流への提案（issue/PR）**で進める
 - [ ] 端末のバックボタン／ジェスチャとの調停（再生中はミニマライズ、二度押しで終了等）
 - [ ] 横画面・タブレット・セーフエリア（ノッチ）対応
 - [ ] スリープ復帰・電話着信などの一時中断と復帰
+- [ ] 空のキュー・読込中の表示・失敗曲のスキップ（recoveryUI）の整理と、1曲目/最末曲の端挙動の確認
 
 **完了の定義**：片手操作で主要6操作（再生・音量・シーク・前後・キュー・設定）が完結する。
 
@@ -109,7 +137,9 @@ APK 固有の詰めを行う。
   - [ ] Play Console の全ファイルアクセス声明（申請）の要否を確認
   - [ ] ストア用プライバシー表記・権限の説明を `docs/PERMISSIONS.md` から転記
 - [ ] バージョニング運用（`versionName`＝package.json に連動／`versionCode` は上げ方を決める）
-- [ ] `docs/android.md` のリリース前チェックリストを全消化し、APK のハッシュを記録
+- [ ] **リリース前ハードening**：WebView デバッグ OFF・minify 有効化・`TrkNative.selfTest` の診断ログ方針の確定
+- [ ] 対象端末（Android 11〜16）での総当たり受入確認（初回許可1回きり・バックグラウンド再生・通知・共有フォルダ再生）
+- [ ] リリースノートと APK/AAB のハッシュを記録（`docs/android.md` のリリース前チェックリストと合わせて消化）
 
 **完了の定義**：Releases から署名済み APK を入れられ、Play 用 AAB のビルドが通る。
 
