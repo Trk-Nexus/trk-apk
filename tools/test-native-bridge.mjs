@@ -29,7 +29,10 @@ globalThis.location = {
   reload() {}
 };
 Object.defineProperty(globalThis, "navigator", { value: {}, configurable: true }); /* serviceWorker なし → evict はスキップ */
-globalThis.URL = { createObjectURL: () => "blob:stub", revokeObjectURL: () => {} };
+/* Node の URL クラスは undici の fetch が使うので壊さず、static だけ足す
+   （ブリッジが createObjectURL をラップする対象になる） */
+globalThis.URL.createObjectURL = () => "blob:stub";
+globalThis.URL.revokeObjectURL = () => {};
 globalThis.atob = (s) => Buffer.from(s, "base64").toString("binary");
 globalThis.btoa = (s) => Buffer.from(s, "binary").toString("base64");
 globalThis.TextDecoder = class {
@@ -50,10 +53,18 @@ globalThis.Capacitor = {
         };
       },
       async ping() { return { ok: true, server: true, resolver: true }; },
-      async installFileServer() { return { ok: true, server: true }; }
+      async installFileServer() { return { ok: true, server: true }; },
+      async requestNotificationPermission() { return { granted: true }; }
     }
   }
 };
+
+/* Node の undici（fetch の初回呼び出しで Response 等を mixin する）が
+   ブリッジの Object.prototype ゲッターと衝突しないよう、先に fetch を温めておく。
+   （ブラウザでは fetch はネイティブ実装なのでこの問題自体が起きない） */
+try {
+  await fetch("data:text/plain,preload");
+} catch (_) { /* noop */ }
 
 const src = readFileSync(join(root, "apk", "js", "native-bridge.js"), "utf8");
 (0, eval)(src); /* IIFE をグローバルスコープで実行 */
@@ -123,6 +134,60 @@ assert(pong.ok === true && pong.server === true, "ping → server installed");
 /* 7) Service Worker 無効化パッチが入っていること（ソース上の宣言確認） */
 assert(/service worker disabled/.test(src), "register を reject するパッチが存在");
 assert(/evictServiceWorker/.test(src), "起動時 evict（unregister+リロード）が存在");
+
+/* 8) M3: navigator.mediaSession → TrkMedia プラグインのシム */
+const mediaCalls = [];
+Capacitor.Plugins.TrkMedia = {
+  async setState(o) { mediaCalls.push(o.state || {}); }
+};
+const msShim = globalThis.navigator.mediaSession;
+assert(!!msShim && globalThis.__trkMediaShim && globalThis.__trkMediaShim.installed === true,
+  "mediaSession シムが navigator に設置");
+
+let playHits = 0;
+let pauseHits = 0;
+let seekData = null;
+msShim.setActionHandler("play", () => { playHits++; });
+msShim.setActionHandler("pause", () => { pauseHits++; });
+msShim.setActionHandler("seekto", (d) => { seekData = d; });
+assert(globalThis.__trkMediaShim.actionList.includes("seekto"), "setActionHandler が登録を記録");
+
+msShim.playbackState = "playing";
+msShim.metadata = new globalThis.MediaMetadata({
+  title: "T1", artist: "A1", album: "AL1",
+  artwork: [{ src: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", sizes: "512x512", type: "image/png" }]
+});
+msShim.setPositionState({ duration: 10, playbackRate: 1, position: 2.5 });
+await new Promise((r) => setTimeout(r, 80)); /* アート読み込み（fetch）の待ち */
+
+const statePushes = mediaCalls.filter((c) => c.playbackState || c.title);
+assert(mediaCalls.some((c) => c.playbackState === "playing"), "playbackState=playing を TrkMedia へ送る");
+const metaPush = mediaCalls.find((c) => c.title === "T1");
+assert(!!metaPush && metaPush.artist === "A1" && metaPush.album === "AL1", "メタデータ（曲名・歌手）を送る");
+assert(!!metaPush && typeof metaPush.artworkB64 === "string" && metaPush.artworkB64.length > 0,
+  "アート（dataURL→base64）を変換して送る");
+assert(mediaCalls.some((c) => c.position && c.position.duration === 10 && c.position.position === 2.5),
+  "setPositionState を送る");
+void statePushes;
+
+globalThis.TrkMediaDispatch("play", {});
+assert(playHits === 1, "ネイティブ→JS の play ディスパッチがハンドラを呼ぶ");
+globalThis.TrkMediaDispatch("seekto", { seekTime: 3.5 });
+assert(seekData && seekData.seekTime === 3.5, "seekto のデータがハンドラへ届く");
+globalThis.TrkMediaDispatch("pause", {});
+assert(pauseHits === 1, "pause ディスパッチ");
+assert(globalThis.__trkMediaShim.playbackState === "playing", "playbackState の現在値を保持");
+
+/* 9) 注入順序（staged index.html が在るとき）: native-bridge が fx-dock より前 */
+try {
+  const staged = readFileSync(join(root, "mobile-web", "index.html"), "utf8");
+  const iBridge = staged.indexOf("js/native-bridge.js");
+  const iFxDock = staged.indexOf("js/fx-dock.js");
+  assert(iBridge !== -1 && iFxDock !== -1 && iBridge < iFxDock,
+    "native-bridge が fx-dock.js より前に注入されている（load 時 mediaSession キャプチャ対策）");
+} catch (_) {
+  console.log("  skip - mobile-web/index.html 未生成（prepare 後に再実行してください）");
+}
 
 console.log(failed ? `\n${failed} test(s) FAILED` : "\nall tests passed");
 process.exit(failed ? 1 : 0);

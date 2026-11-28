@@ -21,6 +21,15 @@
             </intent-filter>
         </activity>
 
+        <!-- M3：バックグラウンド再生（フォアグラウンドサービス・メディア通知） -->
+        <service
+            android:name=".TrkMediaService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+        <receiver
+            android:name=".TrkMediaButtonReceiver"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

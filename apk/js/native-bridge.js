@@ -85,6 +85,203 @@
     } catch (_) { /* noop */ }
   }
 
+  /* ================= M3: navigator.mediaSession → ネイティブ =================
+   * Android WebView の navigator.mediaSession は OS（通知・ロック画面・Bluetooth）と
+   * 連携しない。上流はここに metadata / playbackState / setPositionState / setActionHandler
+   * を流し込んでいるので（fx-dock.js は load 時にキャプチャする＝このファイルが
+   * それより前に読み込まれる必要がある）、その全部を自前のシムに集めて
+   * TrkMedia プラグイン経由でネイティブの MediaSession・通知へ渡す。
+   * ネイティブ→JS の操作（通知/ロック画面/BT のボタン）は TrkMediaDispatch が
+   * 登録済みハンドラを呼ぶ（上流と同じ関数を呼ぶので UI と必ず同期する）。 */
+  (function installMediaSessionBridge() {
+    const handlers = new Map();
+    let metaObj = null;
+    let playbackState = "none";
+    let positionState = null;
+    let notifyAsked = false;
+    let metaSeq = 0;
+
+    function mediaPlugin() {
+      try {
+        const c = window.Capacitor;
+        return (c && c.Plugins && c.Plugins.TrkMedia) || null;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function callState(patch) {
+      const p = mediaPlugin();
+      if (!p) return;
+      try {
+        p.setState({ state: patch });
+      } catch (_) { /* noop */ }
+    }
+
+    function maybeRequestNotify() {
+      if (notifyAsked) return;
+      notifyAsked = true;
+      try {
+        const c = window.Capacitor;
+        const files = c && c.Plugins && c.Plugins.TrkFiles;
+        if (files && typeof files.requestNotificationPermission === "function") {
+          files.requestNotificationPermission().catch(() => {});
+        }
+      } catch (_) { /* noop */ }
+    }
+
+    async function loadArtwork(src) {
+      try {
+        let blob;
+        if (/^data:/i.test(src)) {
+          const res = await fetch(src);
+          blob = await res.blob();
+        } else {
+          const res = await fetch(src, { cache: "force-cache" });
+          if (!res.ok) return null;
+          blob = await res.blob();
+        }
+        if (!blob || !blob.size) return null;
+        if (blob.size > 400 * 1024 && typeof createImageBitmap === "function") {
+          try {
+            const bmp = await createImageBitmap(blob);
+            const sc = Math.min(1, 512 / Math.max(bmp.width, bmp.height));
+            const w = Math.max(1, Math.round(bmp.width * sc));
+            const h = Math.max(1, Math.round(bmp.height * sc));
+            const cv = document.createElement("canvas");
+            cv.width = w;
+            cv.height = h;
+            cv.getContext("2d").drawImage(bmp, 0, 0, w, h);
+            const resized = await new Promise((r) => cv.toBlob(r, "image/png"));
+            if (resized) blob = resized;
+          } catch (_) { /* 縮小できなければ元のまま */ }
+        }
+        if (blob.size > 1500 * 1024) return null;
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        let bin = "";
+        for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+        return { b64: btoa(bin), mime: blob.type || "image/png" };
+      } catch (_) {
+        return null;
+      }
+    }
+
+    async function pushMeta(v) {
+      const seq = ++metaSeq;
+      const pkg = {
+        title: String((v && v.title) || ""),
+        artist: String((v && v.artist) || ""),
+        album: String((v && v.album) || "")
+      };
+      try {
+        const list = v && v.artwork ? Array.from(v.artwork) : [];
+        const pick = list.find((a) => a && /512/.test(String(a.sizes || ""))) || list[list.length - 1];
+        if (pick && pick.src) {
+          const art = await loadArtwork(String(pick.src));
+          if (seq !== metaSeq) return; /* 古い更新は捨てる */
+          if (art) {
+            pkg.artworkB64 = art.b64;
+            pkg.artworkMime = art.mime;
+          }
+        } else {
+          pkg.artworkClear = true;
+        }
+      } catch (_) { /* アートが無くても曲名は出す */ }
+      if (seq !== metaSeq) return;
+      callState(pkg);
+    }
+
+    const shim = {};
+    Object.defineProperty(shim, "metadata", {
+      configurable: true,
+      get() { return metaObj; },
+      set(v) { metaObj = v; pushMeta(v); }
+    });
+    Object.defineProperty(shim, "playbackState", {
+      configurable: true,
+      get() { return playbackState; },
+      set(v) {
+        const s = String(v || "none");
+        if (s === playbackState) return;
+        playbackState = s;
+        if (s === "playing") maybeRequestNotify();
+        callState({ playbackState: s });
+      }
+    });
+    shim.setActionHandler = function (action, fn) {
+      try {
+        if (typeof action !== "string" || !action) return;
+        if (fn == null) handlers.delete(action);
+        else handlers.set(action, fn);
+      } catch (_) { /* noop */ }
+      callState({ actions: Array.from(handlers.keys()) });
+    };
+    shim.setPositionState = function (s) {
+      positionState = s || null;
+      callState({
+        position: s
+          ? {
+              duration: Number(s.duration) || 0,
+              position: Number(s.position) || 0,
+              playbackRate: Number(s.playbackRate) || 1
+            }
+          : null
+      });
+    };
+
+    /* navigator.mediaSession を自前のシムに差し替える（既存の WebView 実装は
+       OS 非連携で無意味なので捨ててよい。「in navigator」は真のまま）。 */
+    let installed = false;
+    try {
+      Object.defineProperty(navigator, "mediaSession", { value: shim, configurable: true, writable: true });
+      installed = true;
+    } catch (_) { /* noop */ }
+    if (!installed) {
+      try {
+        Object.defineProperty(Object.getPrototypeOf(navigator), "mediaSession", {
+          value: shim, configurable: true, writable: true
+        });
+        installed = true;
+      } catch (_) { /* noop */ }
+    }
+    if (!installed) {
+      try { navigator.mediaSession = shim; installed = true; } catch (_) { /* noop */ }
+    }
+
+    /* MediaMetadata が無い WebView 用の最小実装（上流は typeof で判定して使う） */
+    if (typeof window.MediaMetadata === "undefined") {
+      window.MediaMetadata = class MediaMetadata {
+        constructor(d) {
+          d = d || {};
+          this.title = String(d.title || "");
+          this.artist = String(d.artist || "");
+          this.album = String(d.album || "");
+          this.artwork = Array.isArray(d.artwork) ? d.artwork.slice() : [];
+        }
+      };
+    }
+
+    /* ネイティブ→JS（通知・ロック画面・Bluetooth の操作の受け口） */
+    window.TrkMediaDispatch = function (action, data) {
+      const fn = handlers.get(action);
+      if (!fn) return;
+      try {
+        fn(data || {});
+      } catch (e) {
+        try { console.warn("[trk] media action failed:", action, e); } catch (_) { /* noop */ }
+      }
+    };
+
+    /* 診断・テスト用の覗き見口 */
+    window.__trkMediaShim = {
+      installed,
+      get playbackState() { return playbackState; },
+      get actionList() { return Array.from(handlers.keys()); },
+      get positionState() { return positionState; },
+      mediaPlugin: mediaPlugin
+    };
+  })();
+
   /* ---- M2.5: MIME 必須補完（空/汎用値だと withMimeHint が new File([plainObject]) を作る） ---- */
   const GENERIC_MIME = /^(application\/octet-stream|binary\/octet-stream)?$/i;
   const MIME_BY_EXT = {
@@ -244,7 +441,11 @@
         return function (...args) {
           return fn(self, ...args);
         };
-      }
+      },
+      /* 代入は黙って無視（strict なライブラルの Object.assign 等が
+         getter-only で TypeError にならないようにする対策）。
+         本物の File/Blob は自前のプロトタイプに定義があるのでここには届かない。 */
+      set() { /* noop */ }
     });
   }
 

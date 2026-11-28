@@ -49,6 +49,9 @@
 > **実装状況（2026-11-28）**：SAF 永続化・全ファイルアクセス確認/要求・通知の確認/要求は
 > `TrkFilesPlugin`（Java）として実装済み。JS 側は `apk/js/native-bridge.js`。
 > 経路の詳細と既知の制限は [`M2-BRIDGE.md`](M2-BRIDGE.md)。実機での受け入れ確認は未了。
+> **M3 追記**：`POST_NOTIFICATIONS` の「初回の再生開始時に1回だけ」の呼び出しを実装
+> （mediaSession シムの最初の `playbackState=playing` → `maybeRequestNotify`）。詳細は
+> [`M3-MEDIA.md`](M3-MEDIA.md)。
 
 ```
 初回起動
