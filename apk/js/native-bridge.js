@@ -697,14 +697,204 @@
     }
   }
 
-  /* ================= M3-P1: メディアプレーラーのバックエンド選択（既定 web） =================
+  /* ================= M3-P1/P2: メディアプレーラーのバックエンド選択（既定 web） =================
    * 設計: docs/MEDIA3-MIGRATION.md。プレイヤーモードの音声出力を
-   * web（<audio>＝既定・現状維持）と native（ExoPlayer/TrkPlayerPlugin）で選ぶ。
-   * P1 では API と既定値のみ提供（native へ実際に切り替える要素プロキシは P2）。 */
+   * web（<video id=video> で再生＝既定・現状維持）と native（ExoPlayer/TrkPlayerPlugin）で選ぶ。
+   * P2 から core.video へのインプレース・フェアシードで実際に native へ切り替わる
+   * （条件: playerBackend==="native" かつ プレイヤーモード _trkMediaPlayerMode 中のみ＝
+   *   ゲーム・選曲プレビュー・動画は従来どおり WebView）。選択は localStorage に残る。 */
+  const TRK_BACKEND_KEY = "trk_player_backend";
   let playerBackend = "web";
+  try {
+    if (typeof localStorage !== "undefined" && localStorage && localStorage.getItem(TRK_BACKEND_KEY) === "native") playerBackend = "native";
+  } catch (_) { /* noop */ }
   function setPlayerBackend(mode) {
     playerBackend = (mode === "native") ? "native" : "web";
+    try { if (typeof localStorage !== "undefined" && localStorage) localStorage.setItem(TRK_BACKEND_KEY, playerBackend); } catch (_) { /* noop */ }
     return playerBackend;
+  }
+
+  /* ---- P2: src 文字列 → content:// URI（/trk-file URL の逆変換） ---- */
+  function srcToNativeUri(src) {
+    try {
+      const s = String(src || "");
+      if (!/^https?:\/\/[^/]+\/trk-file\?/.test(s)) return null;
+      const u = new URL(s);
+      const inner = u.searchParams.get("u");
+      return inner && inner.indexOf("content://") === 0 ? inner : null;
+    } catch (_) { return null; }
+  }
+
+  /* ---- P2: core.video（<video id=video>）のインプレース・フェアシード ----
+   * 要素そのものは上流の参照に残したまま、インスタンスへ accessor/メソッドを
+   * 定義して native 経路へ迂回する。native 中の未対応ソース（blob: 等）は
+   * オリジナルへ素通し（＝毎曲のフォールバック）。native 失敗時は error イベントを
+   * 発して web へ戻る（上流の explainLoadFailure／自動スキップがそのまま効く）。 */
+  let nativeStateListenerOn = false;
+  let nativeLoadTimer = 0;
+  const fac = { active: false, src: "", pos: 0, dur: NaN, playing: false, ended: false, error: null, ready: 0, volume: 1, muted: false, rate: 1 };
+
+  function trkPlayerPlugin() {
+    try { return (typeof Capacitor !== "undefined" && Capacitor.Plugins && Capacitor.Plugins.TrkPlayer) || null; } catch (_) { return null; }
+  }
+  function nativeModeNow() {
+    return playerBackend === "native" && typeof globalThis !== "undefined" && globalThis._trkMediaPlayerMode === true;
+  }
+  function fire(el, type) {
+    try { el.dispatchEvent(new Event(type)); } catch (_) { /* noop */ }
+  }
+  function pushNativeVolume() {
+    const p = trkPlayerPlugin();
+    if (!p || !fac.active) return;
+    try { Promise.resolve(p.setVolume({ volume: fac.muted ? 0 : Math.max(0, Math.min(1, fac.volume)) })).catch(() => {}); } catch (_) { /* noop */ }
+  }
+  function nativeToWebFallback(el) {
+    fac.active = false;
+    const o = el.__trkOrig;
+    try { if (o && o.src && o.src.set) o.src.set.call(el, fac.src); } catch (_) { /* noop */ }
+  }
+
+  function onNativeState(el, st) {
+    if (!fac.active || !st) return;
+    const wasPlaying = fac.playing;
+    if (typeof st.position === "number" && st.position >= 0) fac.pos = st.position / 1000;
+    if (typeof st.duration === "number" && st.duration > 0) fac.dur = st.duration / 1000;
+    fac.playing = !!st.playing;
+    if (st.error) {
+      if (fac.error) return;
+      fac.error = String(st.error);
+      if (nativeLoadTimer) { clearTimeout(nativeLoadTimer); nativeLoadTimer = 0; }
+      nativeToWebFallback(el);
+      fire(el, "error");
+      return;
+    }
+    if (fac.dur > 0 && fac.ready < 1) {
+      fac.ready = 4;
+      if (nativeLoadTimer) { clearTimeout(nativeLoadTimer); nativeLoadTimer = 0; }
+      fire(el, "loadedmetadata");   /* media.js の読み込み待ち promise がここで解決する */
+      fire(el, "canplay");
+    }
+    if (fac.playing && !wasPlaying) { fire(el, "play"); fire(el, "playing"); }
+    if (!fac.playing && wasPlaying) fire(el, "pause");
+    if (st.playbackState === 4 && !fac.ended) { fac.ended = true; fac.playing = false; fire(el, "ended"); }
+    if (fac.playing) fire(el, "timeupdate");
+  }
+
+  function beginNativeLoad(el, uri) {
+    const p = trkPlayerPlugin();
+    fac.active = true;
+    fac.pos = 0; fac.dur = NaN; fac.playing = false; fac.ended = false; fac.error = null; fac.ready = 0;
+    if (!p) { nativeToWebFallback(el); fire(el, "error"); return; }
+    if (!nativeStateListenerOn) {
+      nativeStateListenerOn = true;
+      try { Promise.resolve(p.addListener("state", st => onNativeState(el, st))).catch(() => { nativeStateListenerOn = false; }); }
+      catch (_) { nativeStateListenerOn = false; }
+    }
+    if (nativeLoadTimer) clearTimeout(nativeLoadTimer);
+    nativeLoadTimer = setTimeout(() => {          /* 読み込み不能は8秒で error（web ブラウザのタイムアウト相当） */
+      nativeLoadTimer = 0;
+      if (fac.active && fac.ready < 1) { nativeToWebFallback(el); fire(el, "error"); }
+    }, 8000);
+    Promise.resolve(p.load({ uri })).then(() => {}).catch(() => {
+      if (nativeLoadTimer) { clearTimeout(nativeLoadTimer); nativeLoadTimer = 0; }
+      if (fac.active && fac.ready < 1) { nativeToWebFallback(el); fire(el, "error"); }
+    });
+  }
+
+  function installVideoFacadeOn(v) {
+    if (!v || v.__trkFacade) return false;
+    const proto = (typeof HTMLMediaElement !== "undefined") ? HTMLMediaElement.prototype : null;
+    const o = {};
+    if (proto) {
+      for (const k of ["src", "currentTime", "duration", "paused", "ended", "readyState", "error", "currentSrc", "muted", "volume", "playbackRate"]) {
+        o[k] = Object.getOwnPropertyDescriptor(proto, k);
+      }
+      o.play = proto.play; o.pause = proto.pause; o.load = proto.load;
+    }
+    v.__trkFacade = true;
+    v.__trkOrig = o;
+    const rw = (key, get, set) => { try { Object.defineProperty(v, key, { configurable: true, get, set }); } catch (_) { /* noop */ } };
+    const origSet = (key, val) => { try { if (o[key] && o[key].set) o[key].set.call(v, val); } catch (_) { /* noop */ } };
+
+    rw("src",
+      () => (fac.active ? fac.src : (o.src && o.src.get ? o.src.get.call(v) : fac.src)),
+      (val) => {
+        fac.src = val == null ? "" : String(val);
+        const uri = nativeModeNow() ? srcToNativeUri(fac.src) : null;
+        if (uri) { beginNativeLoad(v, uri); return; }
+        if (fac.active) {
+          fac.active = false;
+          try { const p = trkPlayerPlugin(); p && Promise.resolve(p.stop({})).catch(() => {}); } catch (_) { /* noop */ }
+        }
+        origSet("src", fac.src);
+      });
+
+    v.load = function () {
+      if (fac.active) return;                     /* native は prepare 済み。retry（active 解除後）は orig へ */
+      if (o.load) return o.load.call(v);
+    };
+    v.play = function () {
+      if (fac.active) {
+        const p = trkPlayerPlugin();
+        if (!p) { nativeToWebFallback(v); return o.play ? o.play.call(v) : Promise.resolve(); }
+        return Promise.resolve(p.play({})).then(() => undefined);
+      }
+      return o.play ? o.play.call(v) : Promise.resolve();
+    };
+    v.pause = function () {
+      if (fac.active) {
+        fac.playing = false;
+        try { const p = trkPlayerPlugin(); p && Promise.resolve(p.pause({})).catch(() => {}); } catch (_) { /* noop */ }
+        fire(v, "pause");
+        return;
+      }
+      if (o.pause) o.pause.call(v);
+    };
+
+    rw("currentTime",
+      () => (fac.active ? fac.pos : (o.currentTime && o.currentTime.get ? o.currentTime.get.call(v) : 0)),
+      (val) => {
+        const t = Math.max(0, Number(val) || 0);
+        if (fac.active) {
+          fac.pos = t; fac.ended = false;
+          try { const p = trkPlayerPlugin(); p && Promise.resolve(p.seek({ seconds: t })).catch(() => {}); } catch (_) { /* noop */ }
+          fire(v, "timeupdate"); fire(v, "seeked");
+        } else origSet("currentTime", t);
+      });
+    rw("duration", () => (fac.active ? (isFinite(fac.dur) && fac.dur > 0 ? fac.dur : NaN) : (o.duration && o.duration.get ? o.duration.get.call(v) : NaN)), undefined);
+    rw("paused", () => (fac.active ? !fac.playing : (o.paused && o.paused.get ? o.paused.get.call(v) : true)), undefined);
+    rw("ended", () => (fac.active ? fac.ended : (o.ended && o.ended.get ? o.ended.get.call(v) : false)), undefined);
+    rw("readyState", () => (fac.active ? fac.ready : (o.readyState && o.readyState.get ? o.readyState.get.call(v) : 0)), undefined);
+    rw("error", () => (fac.active ? (fac.error ? { code: 2, message: fac.error } : null) : (o.error && o.error.get ? o.error.get.call(v) : null)), undefined);
+    rw("currentSrc", () => (fac.active ? fac.src : (o.currentSrc && o.currentSrc.get ? o.currentSrc.get.call(v) : "")), undefined);
+    rw("muted",
+      () => (fac.active ? fac.muted : (o.muted && o.muted.get ? o.muted.get.call(v) : false)),
+      (val) => { fac.muted = !!val; if (fac.active) pushNativeVolume(); else origSet("muted", !!val); });
+    rw("volume",
+      () => (fac.active ? fac.volume : (o.volume && o.volume.get ? o.volume.get.call(v) : 1)),
+      (val) => { fac.volume = Math.max(0, Math.min(1, Number(val) || 0)); if (fac.active) pushNativeVolume(); else origSet("volume", fac.volume); });
+    rw("playbackRate",
+      () => (fac.active ? fac.rate : (o.playbackRate && o.playbackRate.get ? o.playbackRate.get.call(v) : 1)),
+      (val) => {
+        fac.rate = Math.max(0.05, Math.min(8, Number(val) || 1));
+        if (fac.active) {
+          try { const p = trkPlayerPlugin(); p && Promise.resolve(p.setPlaybackRate({ rate: fac.rate })).catch(() => {}); } catch (_) { /* noop */ }
+        } else origSet("playbackRate", fac.rate);
+      });
+    return true;
+  }
+
+  function installVideoFacade() {
+    if (typeof document === "undefined" || !document) return false;
+    try {
+      const el = document.getElementById("video");
+      if (!el) return false;
+      return installVideoFacadeOn(el);
+    } catch (_) { return false; }
+  }
+  if (typeof document !== "undefined" && document) {
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", installVideoFacade, { once: true });
+    else installVideoFacade();
   }
 
   /* ================= URL.createObjectURL / revokeObjectURL のパッチ ================= */
@@ -838,9 +1028,11 @@
        「配信が届いているか」をその場で判定できる。 */
     isLazyFile,
     lockKeepShared: lockKeepSharedSetting,   /* M2.6b: テストから core.settings.libKeepShared を固定できる */
-    /* M3-P1: "web"（既定＝<audio>）/ "native"（ExoPlayer・P2 で有効化） */
+    /* M3-P1/P2: "web"（既定）/ "native"（ExoPlayer・プレイヤーモード中のみ切替） */
     get playerBackend() { return playerBackend; },
     setPlayerBackend,
+    srcToNativeUri,               /* P2: /trk-file URL → content:// URI（テスト用に公開） */
+    installVideoFacadeOn,         /* P2: core.video へのフェアシード設置（テスト用に公開） */
     async selfTest() {
       const out = {
         available,

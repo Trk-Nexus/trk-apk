@@ -56,6 +56,18 @@ globalThis.Capacitor = {
       async ping() { return { ok: true, server: true, resolver: true }; },
       async installFileServer() { return { ok: true, server: true }; },
       async requestNotificationPermission() { return { granted: true }; }
+    },
+    TrkPlayer: {
+      calls: [],
+      stateCb: null,
+      async load({ uri }) { this.calls.push(["load", uri]); },
+      async play() { this.calls.push(["play"]); },
+      async pause() { this.calls.push(["pause"]); },
+      async seek({ seconds }) { this.calls.push(["seek", seconds]); },
+      async stop() { this.calls.push(["stop"]); },
+      async setVolume({ volume }) { this.calls.push(["volume", volume]); },
+      async setPlaybackRate({ rate }) { this.calls.push(["rate", rate]); },
+      async addListener(name, cb) { this.calls.push(["addListener", name]); this.stateCb = cb; return { remove() {} }; }
     }
   }
 };
@@ -262,6 +274,84 @@ const playerSrc = readFileSync(join(root, "android", "app", "src", "main", "java
 assert(/CapacitorPlugin\(name = "TrkPlayer"\)/.test(playerSrc) && /ExoPlayer\.Builder/.test(playerSrc), "TrkPlayerPlugin が ExoPlayer をビルドする");
 const mainSrc = readFileSync(join(root, "android", "app", "src", "main", "java", "com", "trk", "agrg", "MainActivity.java"), "utf8");
 assert(/registerPlugin\(TrkPlayerPlugin\.class\)/.test(mainSrc), "MainActivity が TrkPlayerPlugin を登録");
+
+/* 14) M3-P2: core.video のインプレース・フェアシード（native 経路とフォールバック） */
+assert(T.srcToNativeUri("https://localhost/trk-file?u=" + encodeURIComponent("content://x/foo.flac")) === "content://x/foo.flac", "trk-file URL → content:// URI");
+assert(T.srcToNativeUri("blob:https://localhost/xyz") === null, "blob: は native 対象外");
+assert(T.srcToNativeUri("https://example.com/other?u=content://x") === null, "trk-file 以外は対象外");
+
+const TP = Capacitor.Plugins.TrkPlayer;
+TP.calls.length = 0; TP.stateCb = null;
+const fakeVideo = new EventTarget();
+const evLog = [];
+for (const t of ["loadedmetadata", "canplay", "play", "playing", "pause", "timeupdate", "ended", "error", "seeked"]) {
+  fakeVideo.addEventListener(t, () => evLog.push(t));
+}
+assert(T.installVideoFacadeOn(fakeVideo) === true, "フェアシードを設置");
+assert(T.installVideoFacadeOn(fakeVideo) === false, "二重設置はしない");
+const trkUrl = "https://localhost/trk-file?u=" + encodeURIComponent("content://x/foo.flac");
+
+/* web バックエンド（既定）では native に触れない */
+fakeVideo.src = trkUrl;
+assert(TP.calls.length === 0 && fakeVideo.src === trkUrl, "web バックエンドでは素通し");
+
+/* native ＋ プレイヤーモード中のみ切り替わる */
+T.setPlayerBackend("native");
+globalThis._trkMediaPlayerMode = true;
+TP.calls.length = 0;
+fakeVideo.src = trkUrl;
+await new Promise(r => setTimeout(r, 0));
+assert(TP.calls.some(c => c[0] === "load" && c[1] === "content://x/foo.flac"), "native load へ content:// を渡す");
+assert(TP.calls.some(c => c[0] === "addListener"), "state リスナを登録");
+assert(fakeVideo.src === trkUrl, "src ゲッタは URL を返す");
+assert(Number.isNaN(fakeVideo.duration), "読込前 duration は NaN");
+assert(fakeVideo.paused === true && fakeVideo.readyState === 0, "読込前は paused / readyState0");
+
+/* duration 付き state → loadedmetadata（media.js の読み込み待ちが解決する） */
+TP.stateCb({ position: 0, duration: 125000, playing: false, playbackState: 2 });
+assert(evLog.includes("loadedmetadata") && evLog.includes("canplay"), "loadedmetadata/canplay を擬似発火");
+assert(fakeVideo.duration === 125 && fakeVideo.readyState === 4, "duration/readyState を native から");
+
+await fakeVideo.play();
+assert(TP.calls.some(c => c[0] === "play"), "play() を native へ");
+TP.stateCb({ position: 1000, duration: 125000, playing: true, playbackState: 3 });
+assert(evLog.includes("play") && evLog.includes("playing") && evLog.includes("timeupdate"), "play/playing/timeupdate 擬似発火");
+assert(fakeVideo.paused === false, "再生中は paused=false");
+
+fakeVideo.pause();
+assert(TP.calls.some(c => c[0] === "pause"), "pause() を native へ");
+assert(fakeVideo.paused === true && evLog.includes("pause"), "pause() は即座に paused=true");
+
+fakeVideo.currentTime = 30;
+assert(TP.calls.some(c => c[0] === "seek" && c[1] === 30), "currentTime セット → seek");
+assert(fakeVideo.currentTime === 30 && evLog.includes("seeked"), "currentTime 即時反映＋seeked");
+
+fakeVideo.volume = 0.5; fakeVideo.muted = true; fakeVideo.playbackRate = 1.5;
+assert(TP.calls.some(c => c[0] === "volume" && c[1] === 0), "muted → volume 0");
+assert(TP.calls.some(c => c[0] === "rate" && c[1] === 1.5), "playbackRate → native");
+fakeVideo.muted = false;
+assert(TP.calls.some(c => c[0] === "volume" && c[1] === 0.5), "unmute → volume 復帰");
+
+TP.stateCb({ position: 125000, duration: 125000, playing: false, playbackState: 4 });
+assert(evLog.includes("ended"), "ENDED → ended 擬似発火");
+assert(fakeVideo.ended === true, "ended 状態を保持");
+
+/* native 失敗 → webフォールバック＋error イベント（上流の理由表示・自動スキップが効く） */
+evLog.length = 0;
+fakeVideo.src = trkUrl;
+await new Promise(r => setTimeout(r, 0));
+TP.stateCb({ position: 0, duration: -1, playing: false, playbackState: 1, error: "boom" });
+assert(evLog.includes("error"), "native エラーで error イベント");
+assert(fakeVideo.src === trkUrl, "フォールバック後も src は保持（web が接手）");
+
+/* プレイヤーモード外（ゲーム・選曲プレビュー）では native にしない */
+globalThis._trkMediaPlayerMode = false;
+TP.calls.length = 0;
+fakeVideo.src = trkUrl;
+await new Promise(r => setTimeout(r, 0));
+assert(!TP.calls.some(c => c[0] === "load"), "プレイヤーモード外では native load しない");
+T.setPlayerBackend("web");
+delete globalThis._trkMediaPlayerMode;
 
 console.log(failed ? `\n${failed} test(s) FAILED` : "\nall tests passed");
 process.exit(failed ? 1 : 0);
