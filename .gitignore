@@ -23,3 +23,7 @@ dist/
 
 # Media3 FFmpeg 拡張の自前ビルド成果物（CI で生成・ローカルでも build_ffmpeg.sh 実行時にできる）
 android/media3-ffmpeg/src/main/jni/ffmpeg/
+
+# 受け渡し用のビルド成果物（配布は CI と Google Drive。Git には入れない）
+/trk-*.apk
+/trk-*.aab
