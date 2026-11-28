@@ -380,14 +380,29 @@
   /* ================= 走査キャッシュ ================= */
 
   const treeCache = new Map();
+  const DEVICE_MUSIC_PREFIX = "trk-media:";
+  const DEVICE_MUSIC_URI = "trk-media:audio";
+  const DEVICE_MUSIC_NAME = "端末の曲";
+  function trkLibrary() {
+    try { return (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.TrkLibrary) || null; } catch (_) { return null; }
+  }
+  function isDeviceMusicDir(self) { return String((self && self.__trkNativeDir) || "").indexOf(DEVICE_MUSIC_PREFIX) === 0; }
 
   async function getTree(treeUri) {
     const hit = treeCache.get(treeUri);
     const now = Date.now();
     if (hit && now - hit.at < TREE_TTL) return hit.tree;
-    const native = trkNative();
-    if (!native) throw new Error("TrkFiles unavailable");
-    const tree = await native.scanFolder({ uri: treeUri });
+    let tree;
+    if (String(treeUri).indexOf(DEVICE_MUSIC_PREFIX) === 0) {
+      /* 2026-11-28 決定1：「端末の曲」（MediaStore の Music・Download）＝仮想フォルダー */
+      const lib = trkLibrary();
+      if (!lib) throw new Error("TrkLibrary unavailable");
+      tree = await lib.scanMediaStore({ name: DEVICE_MUSIC_NAME });
+    } else {
+      const native = trkNative();
+      if (!native) throw new Error("TrkFiles unavailable");
+      tree = await native.scanFolder({ uri: treeUri });
+    }
     treeCache.set(treeUri, { at: now, tree });
     return tree;
   }
@@ -573,8 +588,22 @@
   defineMarkerMethod("__trkNativeDir", "keys", dirValues);
   defineMarkerMethod("__trkNativeDir", "getDirectoryHandle", dirGetDirectoryHandle);
   defineMarkerMethod("__trkNativeDir", "getFileHandle", dirGetFileHandle);
-  defineMarkerMethod("__trkNativeDir", "queryPermission", async () => "granted");
-  defineMarkerMethod("__trkNativeDir", "requestPermission", async () => "granted");
+  /* SAF のフォルダーは永続許可なので常に granted。「端末の曲」だけは OS の許可（READ_MEDIA_AUDIO 等）に従う
+     （設定で許可を外されたら "prompt" を返し、上流の「🔓 共有をつづける」で1回だけ聞き直せる） */
+  defineMarkerMethod("__trkNativeDir", "queryPermission", async (self) => {
+    if (!isDeviceMusicDir(self)) return "granted";
+    const lib = trkLibrary();
+    if (!lib) return "denied";
+    try { const st = await lib.checkMediaAccess(); return st && st.granted ? "granted" : (st && st.canAsk === false && st.asked ? "denied" : "prompt"); }
+    catch (_) { return "denied"; }
+  });
+  defineMarkerMethod("__trkNativeDir", "requestPermission", async (self) => {
+    if (!isDeviceMusicDir(self)) return "granted";
+    const lib = trkLibrary();
+    if (!lib) return "denied";
+    try { const st = await lib.requestMediaAccess(); return st && st.granted ? "granted" : "denied"; }
+    catch (_) { return "denied"; }
+  });
   defineMarkerMethod("__trkNativeDir", "isSameEntry", async (self, other) =>
     !!(other && other.__trkNativeDir === self.__trkNativeDir && dirPathOf(other) === dirPathOf(self))
   );
@@ -858,6 +887,7 @@
       () => (fac.active ? fac.src : (o.src && o.src.get ? o.src.get.call(v) : fac.src)),
       (val) => {
         fac.src = val == null ? "" : String(val);
+        noteNewSrc(fac.src);   /* 2026-11-28：鳴らない曲の代わりの再生（変換／ネイティブ）を曲ごとにやり直す */
         const uri = nativeModeNow() ? srcToNativeUri(fac.src) : null;
         if (uri) { beginNativeLoad(v, uri); return; }
         if (fac.active) {
@@ -866,6 +896,10 @@
         }
         origSet("src", fac.src);
       });
+
+    /* 2026-11-28：&lt;audio&gt; が形式の問題で失敗したら、上流へ error を渡す前に代わりの再生を試す。
+       capture＝この要素の他のリスナー（上流の読み込み待ち・自動スキップ）より先に呼ばれる。 */
+    try { v.addEventListener("error", e => onWebMediaError(v, e), true); } catch (_) { /* noop */ }
 
     v.load = function () {
       if (fac.active) return;                     /* native は prepare 済み。retry（active 解除後）は orig へ */
@@ -1038,7 +1072,7 @@
       const hint = document.getElementById("trkDecoderHint");
       if (hint) {
         hint.textContent = (TRK_DECODER_HINTS[playerDecoder] || "") + (playerBackend === "web"
-          ? " ※現在は web 再生のため、ネイティブ再生（プレイヤーモード）で適用されます。"
+          ? " ※ふだんはアプリ内のブラウザーで再生します（エフェクト可）。ここで選ぶのは、鳴らない曲を変換・ネイティブ再生するときのデコーダーです。"
           : "");
       }
     } catch (_) { /* noop */ }
@@ -1082,84 +1116,419 @@
     } catch (_) { /* noop */ }
   }
 
-  async function addDownloadFolderFlow() {
-    /* 設定「共有フォルダ」の「📥 Download を追加」:
-       ① Java.addDownloadFolder()＝primary:Download への永続付与を試みる（成功なら1タップ不要）
-       ② 弾かれたら startIn=downloads の SAF ピッカー（1回のタップで永続許可）
-       ③ 上流 addSharedFolder と同式で登録簿へ載せる（IndexedDB 永続・次回起動でも自動読み込み） */
-    const setStatus = (key, vars) => {
-      try { if (typeof core !== "undefined" && core) core.setStatus("libShareStatus", key, vars || {}); } catch (_) { /* noop */ }
-    };
-    const native = trkNative();
-    if (!native) return;
-    let handle = null;
+  /* 2026-11-28 決定1：「🎵 端末の曲（Music・Download）」。許可（READ_MEDIA_AUDIO 等）を1回だけ求め、
+     MediaStore の仮想フォルダー（trk-media:audio）を上流の共有フォルダー一覧へ登録する
+     （IndexedDB に残り、次回起動から無確認で読み込まれる）。
+     旧「📥 Download を追加」は Android 11 以上で動かないため置き換えた（ACTION_OPEN_DOCUMENT_TREE は Download を選べない）。 */
+  function setShareStatus(key, vars) {
+    try { if (typeof core !== "undefined" && core) core.setStatus("libShareStatus", key, vars || {}); } catch (_) { /* noop */ }
+  }
+  function deviceMusicRegistered() {
     try {
-      const r = await native.addDownloadFolder();
-      if (r && r.granted && r.uri) {
-        const name = String(r.name || "Download");
-        handle = { kind: "directory", name, __trkNativeDir: r.uri, __trkNativePath: name };
-      }
-    } catch (_) { /* noop */ }
-    if (!handle) {
-      try {
-        const res = await native.pickFolder({ startIn: "downloads" });
-        if (!res || res.canceled || !res.uri) return;   /* キャンセルは何もしない */
-        treeCache.delete(res.uri);
-        const name = String(res.name || "Download");
-        handle = { kind: "directory", name, __trkNativeDir: res.uri, __trkNativePath: name };
-      } catch (_) {
-        setStatus("libShareDenied");
-        return;
-      }
-    }
+      return typeof sharedFolders !== "undefined" && Array.isArray(sharedFolders) &&
+        sharedFolders.some(f => f && f.handle && isDeviceMusicDir(f.handle));
+    } catch (_) { return false; }
+  }
+  async function registerDeviceMusic() {
+    if (typeof sharedFolders === "undefined" || !Array.isArray(sharedFolders)) return false;
+    if (deviceMusicRegistered()) { try { await readSharedFolders(); } catch (_) { /* noop */ } return true; }
+    if (sharedFolders.length >= FOLDER_KIND_MAX) { setShareStatus("libShareFolderMax", { max: FOLDER_KIND_MAX }); return false; }
+    treeCache.delete(DEVICE_MUSIC_URI);
+    const handle = { kind: "directory", name: DEVICE_MUSIC_NAME, __trkNativeDir: DEVICE_MUSIC_URI, __trkNativePath: DEVICE_MUSIC_NAME };
+    sharedFolders.push({ id: `music:${DEVICE_MUSIC_NAME}:${Date.now().toString(36)}`, name: DEVICE_MUSIC_NAME, kind: "music", handle, addedAt: Date.now(), label: "" });
+    sharedLabels = sharedFolders.map((f, i) => sharedFolderLabel(f, i));
+    shareRemembered = true;
+    await saveSharedFolders();
+    await readSharedFolders();
+    setShareStatus("libShareAdded", { name: DEVICE_MUSIC_NAME, folders: sharedFolders.length });
+    try { localStorage.setItem("trk_device_music_added", "1"); } catch (_) { /* noop */ }
+    return true;
+  }
+  async function addDeviceMusicFlow() {
+    const lib = trkLibrary();
+    if (!lib) return false;
     try {
-      for (const f of sharedFolders) {
-        if (await sameFolder(f.handle, handle)) {
-          setStatus("libShareAlready", { name: handle.name });
-          await readSharedFolders();
-          return;
-        }
+      let st = await lib.checkMediaAccess();
+      if (!st.granted && st.canAsk) st = await lib.requestMediaAccess();
+      if (!st.granted) {
+        if (st.canAsk === false) {
+          notify("🔓 端末の曲を読むには、アプリの設定で「音楽とオーディオ」を許可してください。");
+          try { await lib.openAppSettings(); } catch (_) { /* noop */ }
+        } else setShareStatus("libShareDenied");
+        return false;
       }
-      if (sharedFolders.length >= FOLDER_KIND_MAX) {
-        setStatus("libShareFolderMax", { max: FOLDER_KIND_MAX });
-        return;
-      }
-      sharedFolders.push({
-        id: `music:${handle.name}:${Date.now().toString(36)}`,
-        name: handle.name, kind: "music", handle, addedAt: Date.now(), label: ""
-      });
-      sharedLabels = sharedFolders.map((f, i) => sharedFolderLabel(f, i));
-      shareRemembered = true;
-      await saveSharedFolders();
-      await readSharedFolders();
-      setStatus("libShareAdded", { name: handle.name, folders: sharedFolders.length });
+      hideOnboard();
+      return await registerDeviceMusic();
     } catch (e) {
       console.error(e);
-      try { if (typeof core !== "undefined" && core) core.setStatus("libStatus", "libShareDenied"); } catch (_) { /* noop */ }
+      setShareStatus("libShareDenied");
+      return false;
     }
   }
 
-  function injectDownloadShareButton() {
+  function injectDeviceMusicButton() {
     try {
       if (!document || typeof document.getElementById !== "function" || typeof document.createElement !== "function") return;
-      if (document.getElementById("trkDownloadShareBtn")) return;
+      if (document.getElementById("trkDeviceMusicBtn")) return;
       const anchor = document.getElementById("libShareVideoBtn") || document.getElementById("libShareSettingsBtn");
       if (!anchor || typeof anchor.insertAdjacentElement !== "function") return;
       const b = document.createElement("button");
-      b.id = "trkDownloadShareBtn";
+      b.id = "trkDeviceMusicBtn";
       b.type = "button";
-      b.textContent = "📥 Download を追加";
-      b.title = "Download フォルダを共有フォルダに追加（読み取りは1回だけ許可）";
-      b.addEventListener("click", () => { addDownloadFolderFlow(); });
+      b.textContent = "🎵 端末の曲（Music・Download）";
+      b.title = "端末の Music・Download の曲をまとめて読み込みます（許可は1回だけ）";
+      b.addEventListener("click", () => { addDeviceMusicFlow(); });
       anchor.insertAdjacentElement("afterend", b);
     } catch (_) { /* noop */ }
+  }
+
+  /* 初回だけ出す小さな案内（「🎵 端末の曲を読み込む」／「あとで」）。押したらもう出さない */
+  const ONBOARD_KEY = "trk_device_music_onboard";
+  function hideOnboard() {
+    try { const el = document.getElementById("trkOnboard"); if (el && el.remove) el.remove(); } catch (_) { /* noop */ }
+  }
+  async function maybeOnboardDeviceMusic() {
+    const lib = trkLibrary();
+    if (!lib || !document || !document.body || typeof document.createElement !== "function") return;
+    let st;
+    try { st = await lib.checkMediaAccess(); } catch (_) { return; }
+    let added = false;
+    try { added = localStorage.getItem("trk_device_music_added") === "1"; } catch (_) { /* noop */ }
+    if (st.granted) {
+      /* 設定アプリ側で先に許可された場合：一度だけ自動で登録する（利用者が外したら再登録しない） */
+      if (!added && !deviceMusicRegistered()) { try { await registerDeviceMusic(); } catch (_) { /* noop */ } }
+      return;
+    }
+    let seen = false;
+    try { seen = localStorage.getItem(ONBOARD_KEY) === "1"; } catch (_) { /* noop */ }
+    if (seen || st.asked) return;
+    const box = document.createElement("div");
+    box.id = "trkOnboard";
+    box.setAttribute("role", "dialog");
+    box.style.cssText = "position:fixed;left:12px;right:12px;bottom:calc(84px + env(safe-area-inset-bottom));z-index:9999;" +
+      "background:rgba(20,20,28,.96);color:#fff;border-radius:14px;padding:14px 16px;box-shadow:0 6px 24px rgba(0,0,0,.4);font-size:15px;line-height:1.5";
+    const msg = document.createElement("div");
+    msg.textContent = "🎵 端末の曲（Music・Download）を読み込みますか？ 許可は1回だけで、曲は端末の外へ送りません。";
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;gap:10px;justify-content:flex-end;margin-top:10px";
+    const later = document.createElement("button");
+    later.type = "button"; later.textContent = "あとで";
+    later.style.cssText = "min-height:44px;padding:0 16px";
+    const go = document.createElement("button");
+    go.type = "button"; go.textContent = "🎵 読み込む";
+    go.style.cssText = "min-height:44px;padding:0 18px;font-weight:bold";
+    const done = () => { try { localStorage.setItem(ONBOARD_KEY, "1"); } catch (_) { /* noop */ } hideOnboard(); };
+    later.addEventListener("click", done);
+    go.addEventListener("click", () => { done(); addDeviceMusicFlow(); });
+    row.append(later, go);
+    box.append(msg, row);
+    document.body.append(box);
+  }
+
+  /* ================= 2026-11-28 決定：鳴らない曲の代わりの再生 =================
+   * ふだんの再生は WebView の <audio>（trk のエフェクト・スペクトラム・ギャップレス・逆再生が効く）。
+   * <audio> が形式の問題（MediaError 3/4）で失敗した曲だけ、設定で選んだ方法で鳴らす。
+   *   "convert"（b・既定）… ExoPlayer＋FFmpeg で PCM（WAV）に変換して cache に置き、<audio> で再生。エフェクトも効く。
+   *   "native" （a）      … プレイヤーモードでは ExoPlayer がそのまま鳴らす（その曲はエフェクトなし）。
+   *                         ゲーム中は譜面の同期が要るので、a を選んでいても b で鳴らす。
+   * どちらも失敗したら、上流へ error を渡す（理由の表示と自動スキップは上流のまま）。 */
+  const TRK_UNPLAYABLE_KEY = "trk_unplayable_mode";
+  let unplayableMode = "convert";
+  try {
+    if (typeof localStorage !== "undefined" && localStorage && localStorage.getItem(TRK_UNPLAYABLE_KEY) === "native") unplayableMode = "native";
+  } catch (_) { /* noop */ }
+  function setUnplayableMode(mode) {
+    unplayableMode = mode === "native" ? "native" : "convert";
+    try { if (typeof localStorage !== "undefined" && localStorage) localStorage.setItem(TRK_UNPLAYABLE_KEY, unplayableMode); } catch (_) { /* noop */ }
+    syncUnplayablePicker();
+    return unplayableMode;
+  }
+
+  function notify(text) {
+    if (!text) return;
+    try {
+      if (window.Trk && window.Trk.play && typeof window.Trk.play.showToast === "function") { window.Trk.play.showToast(text); return; }
+    } catch (_) { /* noop */ }
+    try { console.info("[trk-apk]", text); } catch (_) { /* noop */ }
+  }
+
+  const fb = { src: "", tried: false, token: 0, converting: false };
+  function noteNewSrc(src) {
+    /* 同じ曲をもう一度読み込むときも「新しい読み込み」（2回目は変換済みの一時保存がすぐ使われる） */
+    fb.src = src;
+    fb.tried = false;
+    fb.token++;
+    if (fb.converting) {
+      fb.converting = false;
+      hideConvert();
+      try { const p = trkPlayerPlugin(); p && typeof p.cancelTranscode === "function" && Promise.resolve(p.cancelTranscode({})).catch(() => {}); } catch (_) { /* noop */ }
+    }
+  }
+
+  function onWebMediaError(v, e) {
+    if (fac.active) return;                 /* native 経路が自分で出した error は素通し */
+    const src = fb.src;
+    const uri = srcToNativeUri(src);
+    if (!uri || fb.tried) return;           /* 端末の曲以外／もう一度試した後は上流へ */
+    let code = 0;
+    try { const err = v.error; code = err && err.code ? err.code : 0; } catch (_) { code = 0; }
+    if (code === 1 || code === 2) return;   /* 中断・読み込みの失敗は形式の問題ではない */
+    fb.tried = true;
+    try { e.stopImmediatePropagation(); } catch (_) { /* noop */ }
+    const token = fb.token;
+    const playerMode = typeof globalThis !== "undefined" && globalThis._trkMediaPlayerMode === true;
+    if (unplayableMode === "native" && playerMode && trkPlayerPlugin()) startNativeFallback(v, src, uri);
+    else startConvert(v, src, uri, token, playerMode);
+  }
+
+  function startNativeFallback(v, src, uri) {
+    notify("🎧 この曲はネイティブで再生します（この曲だけエフェクトなし）");
+    fac.src = src;
+    beginNativeLoad(v, uri);
+    clearFalseWarning(fb.token);
+  }
+
+  /* 上流は読み込み後に元のファイルの先頭を見て「音が出ない見込み（AC3 など）」を出す。
+     変換・ネイティブで鳴らしている曲ではそれが誤りなので、出たら取り消す（数秒だけ見張る）。 */
+  function clearFalseWarning(token) {
+    let n = 0;
+    const tick = () => {
+      if (token !== fb.token || n++ > 20) return;
+      try {
+        if (typeof core !== "undefined" && core && core.mediaLoadWarning && core.mediaLoadWarning.key === "loadAudioUnsupported") {
+          core.mediaLoadWarning = null;
+          core.setStatus("loadStatus", "loaded");
+          return;
+        }
+      } catch (_) { return; }
+      setTimeout(tick, 250);
+    };
+    setTimeout(tick, 250);
+  }
+
+  let transcodeListenerOn = false;
+  function startConvert(v, src, uri, token, playerMode) {
+    const p = trkPlayerPlugin();
+    if (!p || typeof p.transcode !== "function") { fire(v, "error"); return; }
+    if (!transcodeListenerOn && typeof p.addListener === "function") {
+      transcodeListenerOn = true;
+      try {
+        Promise.resolve(p.addListener("transcode", ev => { if (fb.converting && ev) showConvert(ev.percent); }))
+          .catch(() => { transcodeListenerOn = false; });
+      } catch (_) { transcodeListenerOn = false; }
+    }
+    fb.converting = true;
+    showConvert(0);
+    Promise.resolve(p.transcode({ uri, mime: srcMimeOf(src) })).then(res => {
+      if (token !== fb.token || fb.src !== src) return;   /* 変換中に別の曲へ移った */
+      fb.converting = false;
+      hideConvert();
+      const wav = playbackUrl(String((res && res.uri) || ""), "audio/wav");
+      const o = v.__trkOrig || {};
+      try { if (o.src && o.src.set) o.src.set.call(v, wav); } catch (_) { /* noop */ }
+      try { if (o.load) o.load.call(v); } catch (_) { /* noop */ }
+      if (!(res && res.cached)) notify("🔄 この形式は変換して再生しています（エフェクトも使えます）");
+      clearFalseWarning(token);
+    }).catch(err => {
+      if (token !== fb.token || fb.src !== src) return;
+      fb.converting = false;
+      hideConvert();
+      const code = err && (err.code || err.message);
+      if (playerMode && (code === "too_long" || code === "too_large") && trkPlayerPlugin()) {
+        notify("⏱ 長い曲なので、ネイティブで再生します（この曲だけエフェクトなし）");
+        startNativeFallback(v, src, uri);
+        return;
+      }
+      fire(v, "error");                                   /* 上流が理由を出し、プレイヤーは自動で次へ */
+    });
+  }
+
+  function showConvert(percent) {
+    try {
+      if (!document || !document.body || typeof document.createElement !== "function") return;
+      let el = document.getElementById("trkConvertPill");
+      if (!el) {
+        el = document.createElement("div");
+        el.id = "trkConvertPill";
+        el.setAttribute("role", "status");
+        el.style.cssText = "position:fixed;left:50%;transform:translateX(-50%);top:calc(12px + env(safe-area-inset-top));z-index:9999;" +
+          "background:rgba(20,20,28,.92);color:#fff;border-radius:999px;padding:6px 14px;font-size:14px;pointer-events:none";
+        document.body.append(el);
+      }
+      const n = Math.max(0, Math.min(99, Number(percent) || 0));
+      el.textContent = `🔄 再生できる形に変換中… ${n}%`;
+    } catch (_) { /* noop */ }
+  }
+  function hideConvert() {
+    try { const el = document.getElementById("trkConvertPill"); if (el && el.remove) el.remove(); } catch (_) { /* noop */ }
+  }
+
+  /* 設定「オプション」の再生形式の下に「鳴らない形式の曲」欄を足す */
+  const TRK_UNPLAYABLE_HINTS = {
+    convert: "再生できる形（WAV）に変換してから鳴らします。エフェクト・スペクトラムも使えます。初回だけ数秒〜数十秒かかり、変換した曲は端末に一時保存します（最大1GB・古い順に消えます）。",
+    native: "プレイヤーでは端末のネイティブ再生でそのまま鳴らします（すぐ始まりますが、その曲はエフェクトなし）。ゲーム中は変換して鳴らします。"
+  };
+  function syncUnplayablePicker() {
+    try {
+      if (!document || typeof document.getElementById !== "function") return;
+      const seg = document.getElementById("trkUnplayablePicker");
+      if (seg && typeof seg.querySelectorAll === "function") {
+        for (const b of seg.querySelectorAll("button[data-unplayable]")) {
+          const on = b.dataset.unplayable === unplayableMode;
+          b.classList.toggle("selected", on);
+          b.setAttribute("aria-pressed", String(on));
+        }
+      }
+      const hint = document.getElementById("trkUnplayableHint");
+      if (hint) hint.textContent = TRK_UNPLAYABLE_HINTS[unplayableMode] || "";
+    } catch (_) { /* noop */ }
+  }
+  function injectUnplayablePicker() {
+    try {
+      if (!document || typeof document.getElementById !== "function" || typeof document.createElement !== "function") return;
+      if (document.getElementById("trkUnplayablePicker")) return;
+      const box = document.getElementById("trkDecoderBox");
+      if (!box || typeof box.insertAdjacentElement !== "function") return;
+      const wrap = document.createElement("div");
+      wrap.id = "trkUnplayableBox";
+      const h = document.createElement("h3");
+      h.textContent = "鳴らない形式の曲（ALAC・AC3 など）";
+      const seg = document.createElement("div");
+      seg.className = "seg";
+      seg.id = "trkUnplayablePicker";
+      seg.setAttribute("role", "group");
+      seg.setAttribute("aria-label", h.textContent);
+      const labels = { convert: "変換して再生（エフェクト可）", native: "ネイティブで再生" };
+      for (const m of ["convert", "native"]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.dataset.unplayable = m;
+        b.textContent = labels[m];
+        b.addEventListener("click", () => setUnplayableMode(m));
+        seg.append(b);
+      }
+      const hint = document.createElement("div");
+      hint.className = "hint";
+      hint.id = "trkUnplayableHint";
+      const clear = document.createElement("button");
+      clear.type = "button";
+      clear.id = "trkClearConvertBtn";
+      clear.textContent = "🧹 変換した曲の一時保存を消す";
+      clear.addEventListener("click", async () => {
+        const p = trkPlayerPlugin();
+        if (!p || typeof p.clearTranscodeCache !== "function") return;
+        try {
+          const r = await p.clearTranscodeCache({});
+          notify(`🧹 ${Math.round(((r && r.freed) || 0) / 1048576)}MB 空けました`);
+        } catch (_) { /* noop */ }
+      });
+      wrap.append(h, seg, hint, clear);
+      box.insertAdjacentElement("afterend", wrap);
+      syncUnplayablePicker();
+    } catch (_) { /* noop */ }
+  }
+
+  /* ================= 2026-11-28：戻るボタン（MainActivity から呼ばれる） =================
+   * 開いているものを1つだけ閉じて true。閉じるものが無ければ false（ネイティブがアプリを後ろへ回し、再生は続く）。 */
+  function sendKey(key) {
+    try {
+      const target = (document && document.activeElement) || document;
+      const init = { key, code: key, bubbles: true, cancelable: true };
+      target.dispatchEvent(new KeyboardEvent("keydown", init));
+      target.dispatchEvent(new KeyboardEvent("keyup", init));
+    } catch (_) { /* noop */ }
+  }
+  function overlayOpen() {
+    try { return !!(window.Trk && window.Trk.overlay && window.Trk.overlay.any()); } catch (_) { return false; }
+  }
+  function trkNativeBack() {
+    const c = typeof core !== "undefined" ? core : null;
+    try {
+      const pop = document.querySelector && document.querySelector(":popover-open");
+      if (pop && typeof pop.hidePopover === "function") { pop.hidePopover(); return true; }
+    } catch (_) { /* noop */ }
+    try {
+      const dlgs = document.querySelectorAll ? document.querySelectorAll("dialog[open]") : [];
+      if (dlgs && dlgs.length) { dlgs[dlgs.length - 1].close(); return true; }
+    } catch (_) { /* noop */ }
+    if (document.getElementById && document.getElementById("trkOnboard")) { hideOnboard(); return true; }
+    /* ゲーム中は一時停止（上流のリモコン「戻る」と同じ）。一時停止中に押したら後ろへ回す（勝手に再開しない） */
+    if (c && c.phase === "playing") { sendKey("GoBack"); return true; }
+    if (c && c.phase === "paused") return false;
+    if (overlayOpen()) {
+      const mp = window.TrkMediaPlayer;
+      if (mp && typeof mp.isOpen === "function" && mp.isOpen()) {
+        const playing = !!(c && c.video && !c.video.paused);
+        if (playing) return false;                       /* 再生中のプレイヤーは閉じずに後ろへ（音楽アプリと同じ） */
+        if (typeof mp.close === "function") { mp.close(); return true; }
+      }
+      sendKey("Escape");                                 /* 書斎・シンス・ターミナルなどは Esc で閉じる */
+      return !overlayOpen() ? true : false;
+    }
+    if (c && c.screen === "settings" && typeof c.closeSettings === "function") { c.closeSettings(); return true; }
+    return false;
+  }
+  window.TrkNativeBack = trkNativeBack;
+
+  /* ================= 2026-11-28 決定2：「アプリで開く」／共有で受けた曲＝保存しない一時の曲 ================= */
+  async function handleOpenWith(items) {
+    const list = Array.isArray(items) ? items : [];
+    const files = [];
+    for (const it of list) {
+      if (!it || !it.uri) continue;
+      const base = String(it.name || "song");
+      const name = "🕘 " + base;     /* 一時の曲の印（アプリを閉じると消える） */
+      files.push({ name, size: Math.max(0, Number(it.size) || 0), type: normalizeMime(base, it.mime || ""),
+        lastModified: Date.now(), __trkNativeFile: String(it.uri) });
+    }
+    if (!files.length) return 0;
+    const lib = window.Trk && window.Trk.library;
+    if (!lib || typeof lib.addSongFiles !== "function") return 0;
+    try { await lib.addSongFiles(files); } catch (e) { console.error(e); return 0; }
+    notify(files.length > 1
+      ? `🕘 ${files.length}曲を一時の曲として追加しました（アプリを閉じると一覧から消えます）`
+      : "🕘 一時の曲として再生します（アプリを閉じると一覧から消えます）");
+    /* プレイヤーで1曲目をすぐ鳴らす（キューの残りは触らない） */
+    try {
+      const mp = window.TrkMediaPlayer;
+      const first = typeof addedSongs !== "undefined" && Array.isArray(addedSongs)
+        ? addedSongs.find(x => x && x.file === files[0]) : null;
+      if (mp && first) {
+        if (typeof mp.isOpen === "function" && !mp.isOpen() && typeof mp.open === "function") mp.open();
+        if (typeof mp.play === "function") await mp.play(first, true);
+      }
+    } catch (_) { /* noop */ }
+    return files.length;
+  }
+  let openWithOn = false;
+  function installOpenWith() {
+    if (openWithOn) return;
+    const lib = trkLibrary();
+    if (!lib || typeof lib.addListener !== "function") return;
+    openWithOn = true;
+    try {
+      Promise.resolve(lib.addListener("openWith", ev => { handleOpenWith(ev && ev.items); })).catch(() => { openWithOn = false; });
+    } catch (_) { openWithOn = false; }
+  }
+
+  /* WebView の描画プロセスが落ちて作り直した直後のひとこと（TrkFileWebViewClient.onRenderProcessGone） */
+  function noticeRendererGone() {
+    const lib = trkLibrary();
+    if (!lib || typeof lib.consumeRendererGone !== "function") return;
+    Promise.resolve(lib.consumeRendererGone()).then(r => {
+      if (r && r.gone) setTimeout(() => notify("⚠ 画面が止まったため作り直しました。曲は止まっています（続きから再生できます）"), 1500);
+    }).catch(() => {});
   }
 
   function installApkOptionUi() {
     try { wrapIngestFolder(); } catch (_) { /* noop */ }
     try { markMvSongs(); } catch (_) { /* noop */ }
     try { injectDecoderPicker(); } catch (_) { /* noop */ }
-    try { injectDownloadShareButton(); } catch (_) { /* noop */ }
+    try { injectDeviceMusicButton(); } catch (_) { /* noop */ }
+    try { injectUnplayablePicker(); } catch (_) { /* noop */ }
+    try { Promise.resolve(maybeOnboardDeviceMusic()).catch(() => {}); } catch (_) { /* noop */ }
+    try { installOpenWith(); } catch (_) { /* noop */ }
+    try { noticeRendererGone(); } catch (_) { /* noop */ }
     try { syncDecoderPicker(); } catch (_) { /* noop */ }
     /* localStorage と Java SharedPreferences の二重保存を揃える */
     try { setPlayerDecoder(playerDecoder); } catch (_) { /* noop */ }
@@ -1262,8 +1631,12 @@
     /* M3-P2.2: 再生形式（exoplayer / ffmpeg / ffmpeg_ext＝既定） */
     get playerDecoder() { return playerDecoder; },
     setPlayerDecoder,
-    /* M3-P2.2: Download フォルダの追加（①永続付与 ②1タップピッカー）＋動画フラグ補完 */
-    addDownloadFolder: addDownloadFolderFlow,
+    /* 2026-11-28 決定1：端末の曲（MediaStore・許可1回）＋動画フラグ補完 */
+    addDeviceMusic: addDeviceMusicFlow,
+    /* 2026-11-28：鳴らない曲の扱い "convert"（b・既定：PCM に変換して <audio>）／"native"（a：プレイヤーで ExoPlayer） */
+    get unplayableMode() { return unplayableMode; },
+    setUnplayableMode,
+    handleOpenWith,
     markMvSongs,
     srcToNativeUri,               /* P2: /trk-file URL → content:// URI（テスト用に公開） */
     installVideoFacadeOn,         /* P2: core.video へのフェアシード設置（テスト用に公開） */

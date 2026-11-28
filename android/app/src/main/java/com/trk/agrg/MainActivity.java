@@ -1,6 +1,10 @@
 package com.trk.agrg;
 
+import android.content.pm.ApplicationInfo;
 import android.os.Bundle;
+import android.webkit.WebView;
+
+import androidx.activity.OnBackPressedCallback;
 
 import com.getcapacitor.BridgeActivity;
 
@@ -10,11 +14,33 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(TrkFilesPlugin.class);
         registerPlugin(TrkMediaPlugin.class);
-        // M3-P1: Media3（ExoPlayer）プレイヤー（docs/MEDIA3-MIGRATION.md）。既定は web バックエンドで休止。
+        // M3-P1: Media3（ExoPlayer）。2026-11-28 決定：再生は web が既定。ExoPlayer は
+        // 「鳴らない曲の PCM 変換（既定）」と「ネイティブで再生（設定で選ぶ）」だけに使う。
         registerPlugin(TrkPlayerPlugin.class);
-        // M2.5: 実機デバッグ用（chrome://inspect で selfTest 等を打てるように）。
-        // M5 のリリースビルドでは無効化する（docs/ROADMAP.md M5 を参照）。
-        android.webkit.WebView.setWebContentsDebuggingEnabled(true);
+        // 2026-11-28 決定1・2：端末の曲（MediaStore）と「アプリで開く」
+        registerPlugin(TrkLibraryPlugin.class);
+        // chrome://inspect でのデバッグは debug ビルドだけ（リリースでは無効）。
+        boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        WebView.setWebContentsDebuggingEnabled(debuggable);
         super.onCreate(savedInstanceState);
+
+        /* 2026-11-28：戻るボタン。Capacitor の既定は「WebView の履歴 → アプリ終了」で、
+           再生中に押すと曲ごと止まっていた。まず JS（native-bridge.js の TrkNativeBack）に
+           「開いているものを1つ閉じる」を頼み、閉じるものが無ければアプリを後ろへ回す（再生は続く）。 */
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                WebView wv = bridge != null ? bridge.getWebView() : null;
+                if (wv == null) {
+                    moveTaskToBack(true);
+                    return;
+                }
+                wv.evaluateJavascript(
+                    "(function(){try{return window.TrkNativeBack&&window.TrkNativeBack()?'1':'0'}catch(e){return '0'}})()",
+                    value -> {
+                        if (!"\"1\"".equals(value)) moveTaskToBack(true);
+                    });
+            }
+        });
     }
 }

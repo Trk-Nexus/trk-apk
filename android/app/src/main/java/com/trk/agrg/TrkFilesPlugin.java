@@ -249,63 +249,10 @@ public class TrkFilesPlugin extends Plugin {
         }
     }
 
-    /**
-     * M3-P2.2：Download フォルダを追加する（設定の共有フォルダ欄「📥 Download を追加」から）。
-     * ① 自前で primary:Download のツリー URI に永続付与を試み、実際に読めるか確認。
-     * ② 端末によっては①が弾かれる → granted:false を返し、JS 側が startIn=downloads の
-     *    ピッカーを開く（1回タップで許可＝以降は永続）。
-     */
-    @PluginMethod
-    public void addDownloadFolder(PluginCall call) {
-        io.execute(() -> {
-            String[] candidates = { "primary:Download", "primary:download" };
-            for (String docId : candidates) {
-                Uri tree = Uri.parse("content://com.android.externalstorage.documents/tree/" + Uri.encode(docId));
-                try {
-                    getContext().getContentResolver().takePersistableUriPermission(
-                        tree, Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    );
-                } catch (Throwable ignored) {
-                    /* 付与できなくても読み取り確認で通る場合がある（全ファイルアクセス環境など） */
-                }
-                if (!canQueryTree(tree)) continue;
-                String treeStr = tree.toString();
-                JSONArray arr = loadFolderPrefs();
-                boolean known = false;
-                try {
-                    for (int i = 0; i < arr.length(); i++) {
-                        if (treeStr.equals(arr.getJSONObject(i).optString("uri"))) { known = true; break; }
-                    }
-                } catch (Throwable ignored) {}
-                if (!known) saveFolder(tree, "Download");
-                JSObject ret = new JSObject();
-                ret.put("granted", true);
-                ret.put("uri", treeStr);
-                ret.put("name", "Download");
-                ret.put("known", known);
-                call.resolve(ret);
-                return;
-            }
-            JSObject ret = new JSObject();
-            ret.put("granted", false);
-            call.resolve(ret);
-        });
-    }
-
-    private boolean canQueryTree(Uri tree) {
-        try {
-            String docId = DocumentsContract.getTreeDocumentId(tree);
-            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId);
-            Cursor c = getContext().getContentResolver().query(
-                children, new String[] { DocumentsContract.Document.COLUMN_DOCUMENT_ID }, null, null, null
-            );
-            if (c == null) return false;
-            c.close();
-            return true;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
+    /* 2026-11-28：addDownloadFolder（primary:Download へ自前で永続付与）は削除。
+       OS から付与されていない URI への takePersistableUriPermission は SecurityException になり、
+       Android 11 以上では ACTION_OPEN_DOCUMENT_TREE で Download 自体も選べない（公式文書の制限）。
+       Download・Music は TrkLibraryPlugin（MediaStore・許可1回）で読む。 */
 
     @ActivityCallback
     private void onFolderPicked(PluginCall call, ActivityResult result) {

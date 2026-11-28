@@ -4,6 +4,12 @@
 > プレイヤーモードの音声出力・デコードを Media3（ExoPlayer）へ、
 > ゲーム・効果・スペクトラムは WebView のまま（レビュー「真ん中の実装」案）。
 
+> 決定（2026-11-28 夜）: ふだんの再生は **web（<audio>）のまま**（trk のエフェクトを守るため、native を既定にする案は取り止め）。
+> <audio> が鳴らせない曲だけ、設定「鳴らない形式の曲」で選んだ方法で鳴らす：
+> **b. 変換して再生（既定）** … `TrkPcmTranscoder`（ExoPlayer＋FFmpeg、AudioSink 差し替えで実時間より速く WAV 化）→ cache の WAV を <audio> で再生＝エフェクト可。1曲30分・cache 1GB まで。
+> **a. ネイティブで再生** … プレイヤーモードでは ExoPlayer で直接（その曲はエフェクトなし）。ゲーム中は b。
+> FFmpeg の .so は `abiFilters 'arm64-v8a', 'armeabi-v7a'`（エミュレーターは `-PtrkAllAbis=true`）。
+
 **実装ステータス**
 - ✅ **P1 完了（2026-11-28）**: `media3-exoplayer:1.11.1`（variables.gradle/app build.gradle）、
   `TrkPlayerPlugin`（load/play/pause/seek/stop/getStatus・state イベント250msポーリング・mainスレッド規約）、

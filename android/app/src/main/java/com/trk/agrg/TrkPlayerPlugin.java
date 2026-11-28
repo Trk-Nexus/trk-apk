@@ -353,9 +353,79 @@ public class TrkPlayerPlugin extends Plugin {
         });
     }
 
+    /* ================= 2026-11-28 決定 b：鳴らない曲を PCM（WAV）へ変換 =================
+     * JS（native-bridge.js）が &lt;audio&gt; の再生失敗を見て呼ぶ。変換中は "transcode" イベントで進み具合、
+     * 終わったら file:// の WAV を返す（/trk-file で配信 → &lt;audio&gt; で再生＝エフェクトが効く）。
+     * 同時に走らせるのは1曲だけ（新しい依頼が来たら前のものは取り消す）。 */
+    private TrkPcmTranscoder transcoder;
+    private int transcodeToken = 0;
+
+    @PluginMethod
+    public void transcode(PluginCall call) {
+        final String uri = call.getString("uri");
+        if (uri == null || uri.isEmpty()) {
+            call.reject("uri required");
+            return;
+        }
+        final String mime = call.getString("mime", "");
+        final int token = ++transcodeToken;
+        main.post(() -> {
+            if (transcoder != null) transcoder.cancel();
+            transcoder = TrkPcmTranscoder.start(getContext(), uri, mime, extensionModeOf(decoderMode), new TrkPcmTranscoder.Listener() {
+                @Override
+                public void onProgress(int percent) {
+                    if (token != transcodeToken) return;
+                    JSObject ev = new JSObject();
+                    ev.put("uri", uri);
+                    ev.put("percent", percent);
+                    notifyListeners("transcode", ev);
+                }
+
+                @Override
+                public void onDone(java.io.File wav, long durationMs, boolean cached) {
+                    if (token != transcodeToken) {
+                        call.reject("superseded", "superseded");
+                        return;
+                    }
+                    JSObject ret = new JSObject();
+                    ret.put("uri", android.net.Uri.fromFile(wav).toString());
+                    ret.put("durationMs", durationMs);
+                    ret.put("cached", cached);
+                    call.resolve(ret);
+                }
+
+                @Override
+                public void onError(String code, String message) {
+                    call.reject(message == null ? code : message, code);
+                }
+            });
+        });
+    }
+
+    @PluginMethod
+    public void cancelTranscode(PluginCall call) {
+        transcodeToken++;
+        main.post(() -> {
+            if (transcoder != null) transcoder.cancel();
+            transcoder = null;
+        });
+        resolveOk(call);
+    }
+
+    @PluginMethod
+    public void clearTranscodeCache(PluginCall call) {
+        new Thread(() -> {
+            JSObject ret = new JSObject();
+            ret.put("freed", TrkPcmTranscoder.clearCache(getContext()));
+            call.resolve(ret);
+        }, "trk-pcm-clear").start();
+    }
+
     @Override
     public void handleOnDestroy() {
         main.post(() -> {
+            if (transcoder != null) transcoder.cancel();
+            transcoder = null;
             main.removeCallbacks(posTick);
             polling = false;
             if (player != null) {
