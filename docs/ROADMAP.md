@@ -126,7 +126,11 @@ trk/tools/prepare-mobile-web.mjs ──► trk/mobile-web/
   - [x] P1: native `TrkPlayer`（`media3-exoplayer:1.11.1`）＋ブリッジ API（既定は web バックエンド＝現状維持、
         `TrkPlayerPlugin`・`TrkNative.playerBackend`・テスト52件。`media3-session` は P2 で追加）
   - [x] P2: `core.video` のインプレース・フェアシードでプレイヤーモードだけ native へ（上流無改修・
-        native失敗は web へフォールバック・ゲーム/プレビュー/動画は WebView 従来どおり。テスト計80）
+        native失敗は web へフォールバック・ゲーム/プレビュー/動画は WebView 従来どおり。テスト計81）
+  - [x] P2.1: **FFmpeg 拡張で安定化**（`EXTENSION_RENDERER_MODE_ON`＋`setEnableDecoderFallback`＝
+        MediaCodec が使える曲は端末・使えない曲は FFmpeg（ALAC/AC3/DTS/TrueHD/MP1/2/3 他17種）。
+        Maven 非公開のため `android/media3-ffmpeg/` にソース同梱・CI で NDK r26b+FFmpeg6.0 を自前ビルド。
+        MIME ヒント（`m=` → `MediaItem.setMimeType`）で抽出器選択も固定化）
   - [ ] P3: 実機検証（原因6 コーデック ALAC/AC3/MPEG-2/ProRes・効果なし運用の可否・通知/ロック画面）
   - [ ] P4（任意）: プレイヤー効果の取り込み方針・2プレイヤー crossfade・デコーダ追加の要否
 - [x] **フォアグラウンドサービス**（`FOREGROUND_SERVICE_MEDIA_PLAYBACK`）でバックグラウンド再生を維持

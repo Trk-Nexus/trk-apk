@@ -38,6 +38,8 @@ dependencies {
     // M3-P1: メディアプレーヤーのネイティブデコード（docs/MEDIA3-MIGRATION.md）。
     // 既定は web バックエンドで未使用。media3-session は P2（TrkMediaService 統合）で追加。
     implementation "androidx.media3:media3-exoplayer:$media3Version"
+    // M3-P2.1: FFmpeg 拡張（Maven 非公開のためソース同梱・CI で build_ffmpeg.sh を実行）
+    implementation project(':media3-ffmpeg')
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"

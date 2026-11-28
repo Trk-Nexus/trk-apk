@@ -20,6 +20,22 @@
     （`TrkPlayerPlugin` に `setVolume`/`setPlaybackRate` を追加）
   - **native 失敗・8秒タイムアウト → web フォールバック**（`error` イベント → 上流の理由表示・自動スキップ）
   - 有効化: コンソール `await TrkNative.setPlayerBackend("native")`（P3 の実機検証用・再起動後も維持）
+- ✅ **FFmpeg 拡張（P2.1・2026-11-28）**: 再生の「鳴る／鳴らない」安定化
+  - **調査結果**: media3 は FFmpeg 拡張を Maven 公開していない（README 明記）→ `androidx/media` の
+    `libraries/decoder_ffmpeg`（Apache-2.0）を `android/media3-ffmpeg/` に同梱し、CI で自前ビルド
+    - CI: NDK r26b + FFmpeg release/6.0（github.com/FFmpeg/FFmpeg）を `build_ffmpeg.sh` で4ABIビルド
+      → gradle の CMake が `libffmpegJNI.so` を静的リンク（キャッシュあり）
+    - 同梱デコーダ: `alac ac3 eac3 dca mlp truehd mp1 mp2 mp3 flac opus vorbis aac amrnb amrwb pcm_mulaw pcm_alaw`
+      （レビュー原因6の ALAC/AC3 ＋ `FfmpegLibrary.getCodecName` の対応表を埋める）
+  - **切替ロジック（安定化の核心）**: `TrkPlayerPlugin` が
+    `DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON` ＋ `setEnableDecoderFallback(true)`
+    - 端末の MediaCodec が使える曲 → **端末側**（従来どおり・遅延最小）
+    - 使えない曲・端末デコーダの初期化失敗 → **FFmpeg が救う**（フォールバック）
+    - `FfmpegLibrary.supportsFormat()` は `avcodec_find_decoder_by_name()` で**ビルド済みだけ**を返す
+      → 未対応は安全に非対象（ブラウザ fallback へ）
+  - **MIME ヒント**: ファサードが `/trk-file` の `m=` を `TrkPlayer.load({uri, mime})` に変換
+    → `MediaItem.setMimeType` で抽出器・レンダラ選択を固定化（試行錯誤による失敗を削減）
+  - ライセンス: 同梱コード Apache-2.0 / FFmpeg（GPL ビルド）は trk の GPL-3.0 と互換
 - ⬜ P3: 実機検証（原因6コーデック含む・下の既知の制限も確認）
 - ⬜ P4（任意）
 

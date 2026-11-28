@@ -724,6 +724,14 @@
       return inner && inner.indexOf("content://") === 0 ? inner : null;
     } catch (_) { return null; }
   }
+  /* M3-P2.1: /trk-file の m= パラメータを MIME ヒントとして native へ渡す
+     （抽出器・レンダラ選択の安定化。汎用値はヒントにしない） */
+  function srcMimeOf(src) {
+    try {
+      const m = new URL(String(src || "")).searchParams.get("m");
+      return m && m !== "application/octet-stream" ? m : "";
+    } catch (_) { return ""; }
+  }
 
   /* ---- P2: core.video（<video id=video>）のインプレース・フェアシード ----
    * 要素そのものは上流の参照に残したまま、インスタンスへ accessor/メソッドを
@@ -795,7 +803,7 @@
       nativeLoadTimer = 0;
       if (fac.active && fac.ready < 1) { nativeToWebFallback(el); fire(el, "error"); }
     }, 8000);
-    Promise.resolve(p.load({ uri })).then(() => {}).catch(() => {
+    Promise.resolve(p.load({ uri, mime: srcMimeOf(fac.src) })).then(() => {}).catch(() => {
       if (nativeLoadTimer) { clearTimeout(nativeLoadTimer); nativeLoadTimer = 0; }
       if (fac.active && fac.ready < 1) { nativeToWebFallback(el); fire(el, "error"); }
     });

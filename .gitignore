@@ -20,3 +20,6 @@ Thumbs.db
 .vscode/
 .idea/
 dist/
+
+# Media3 FFmpeg 拡張の自前ビルド成果物（CI で生成・ローカルでも build_ffmpeg.sh 実行時にできる）
+android/media3-ffmpeg/src/main/jni/ffmpeg/
