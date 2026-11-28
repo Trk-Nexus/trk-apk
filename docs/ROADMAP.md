@@ -100,7 +100,7 @@ trk/tools/prepare-mobile-web.mjs ──► trk/mobile-web/
 | 1 | 💾ON＋遅延ファイルが `new File([x])` で15バイトの "[object Object]" に化け、保存後に再生不能・重複キー | `TrkCompatFile`：遅延ファイルを包んだら中身を壊さず遅延のまま返す（`instanceof` は元の File のまま） | ✅ |
 | 2 | 32MB超を `readAllBytes` が throw → 💾ON でフォルダー走査全体が停止（1曲で0曲） | 💾ON の実体化を try/catch（失敗しても遅延のまま）＋上流 scanHandle の例外個別処理（パッチB） | ✅（APK側） |
 | 3 | 解析・逆再生・タグ書き換えが base64 ブリッジ（2MB刻み・32MB上限）で失敗 | 全体読みを `/trk-file` の fetch（Range・256MB上限・失敗時は base64 へフォールバック） | ✅ |
-| 4 | 再生不能曲（ALAC等）で ⏭/自動送りが最初の曲で停止 | 上流 `stepMedia` に自動スキップ（最大10曲・4言語トースト、手動タップは理由付きで停止）＋scanHandle が `._x.mp3`/拡張子なしを除外 | ⏳ パッチB — **入れ先は要判断**（上流PR or APKオーバーレイ） |
+| 4 | 再生不能曲（ALAC等）で ⏭/自動送りが最初の曲で停止 | 上流 `stepMedia` に自動スキップ（最大10曲・4言語トースト、手動タップは理由付きで停止）＋scanHandle が `._x.mp3`/拡張子なしを除外 | ✅ 上流PR #104 マージ `c5d5f66`（依頼文経由・上流2076テスト緑）→ サブモジュール更新で APK にも反映。実機確認は Issue #2 |
 | 5 | 走査が Thumbs.db/cover で3000件キャップ → リスト打ち切り | `isJunk()`（Thumbs.db・desktop.ini・AlbumArt_{…}.jpg・__MACOSX・$RECYCLE.BIN 等）を除外＋上限6000・`truncated` 返却 | ✅（APK側。拡張子/AppleDouble はパッチBで上流も） |
 | 6 | コーデック互換（ALAC/AC3/MPEG-2/ProRes は端末依存） | 変更不要・**実機での再生確認リスト**に追加 | 📱 実機待ち |
 
