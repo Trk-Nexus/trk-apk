@@ -92,22 +92,30 @@ trk/tools/prepare-mobile-web.mjs ──► trk/mobile-web/
 
 ## M3 — OS統合プレイヤー（VLC / Spotify 風の土台）
 
-- [ ] **フォアグラウンドサービス**（`FOREGROUND_SERVICE_MEDIA_PLAYBACK`）でバックグラウンド再生を維持
-  - [ ] サービスの開始/停止を再生状態と同期（Web の play/pause → ネイティブへ橋渡しする小さなプラグインAPI）
-  - [ ] 画面オフ・他アプリ起動・メモリ圧迫での生存確認（ANR/クラッシュなし）
-  - [ ] アプリのタスク削除（スワイプ排除）時の挙動を決めて記録する
-- [ ] **メディア通知**（再生/停止・前後・シーク・クローズ）とメタデータ・アート表示
-  - Web 側は trk327 で MediaSession 対応済み。**WebView が Android 通知へ正しく橋渡しするか実機検証**
-  - されない場合は Kotlin 側で `MediaSession` + `MediaStyle` 通知を受け持つ（metadata/再生状態を JS から渡す API を追加）
-  - アート：曲アート（audio-art.js）→ ネイティブへ渡して `setLargeIcon`
-- [ ] ヘッドセット/Bluetooth の再生・前後キー、ロック画面操作（MediaSession の action handler と接続）
-- [ ] **音声フォーカス**：他アプリの音楽との競合（一時停止/再開の要求）をどう扱うか方針を決める
-- [ ] 画面消灯抑止（Web Wake Lock ＋ ネイティブ `WAKE_LOCK` の二重化・スリープ復帰の再開）
-- [ ] 通知権限（`POST_NOTIFICATIONS`・Android 13+）を**再生開始時に1回だけ**要求（API 実装済み・呼び出しをここへ）
-- [ ] 着信・通話・ヘッドセット抜きでの一時停止と、復帰方法（通知の再生ボタン）の確認
-- [ ] リリース前に WebView デバッグ（`setWebContentsDebuggingEnabled`）を見直す
+実装と決定事項の全容は [`M3-MEDIA.md`](M3-MEDIA.md)（2026-11-28）。
+
+- [x] **フォアグラウンドサービス**（`FOREGROUND_SERVICE_MEDIA_PLAYBACK`）でバックグラウンド再生を維持
+  - [x] サービスの開始/停止を再生状態と同期（`TrkMediaPlugin.setState` ← mediaSession シム）
+  - [x] アプリのタスク削除（スワイプ）時の挙動を決定・記録（**止めない**＝通知は残る）
+  - [ ] 画面オフ・他アプリ起動・メモリ圧迫での生存確認（ANR/クラッシュなし）← **実機**
+- [x] **メディア通知**（再生/一時停止・前後）とメタデータ・アート表示
+  - [x] WebView→Android の橋渡しは**ネイティブ側が MediaSession を受け持つ**形で実装
+    （`navigator.mediaSession` シム → `TrkMedia` → `TrkMediaService`、上流は無改修）
+  - [x] アート：JS 側で 512px に縮小 → base64 → `MediaMetadata`/通知の large icon
+  - [ ] 実機で通知の絵・ボタン・ロック画面連携を確認 ← **実機**
+- [x] ヘッドセット/Bluetooth の再生・前後キー、ロック画面操作（MediaSession.Callback と接続）
+  - [ ] Bluetooth ヘッドセットでの実機確認 ← **実機**
+- [x] **音声フォーカス**：方針を決定・記録（一時喪失→一時停止→奪還で自動再開／ダッキングは無視＝等倍継続）
+  - [ ] 他アプリの音と競合させたときの実機確認 ← **実機**
+- [x] 画面消灯抑止（再生中のみ `PARTIAL_WAKE_LOCK`。Web 側 Wake Lock と二重化）
+- [x] 通知権限（`POST_NOTIFICATIONS`・Android 13+）を**最初の再生時に1回だけ**要求
+      （`maybeRequestNotify` → `TrkFiles.requestNotificationPermission`）
+- [x] 着信・通話で一時停止し、通知の再生ボタンで復帰（フォーカス喪失ハンドラ実装）
+  - [ ] 実機での挙動確認 ← **実機**
+- [ ] リリース前に WebView デバッグ（`setWebContentsDebuggingEnabled`）を見直す ← M5
 
 **完了の定義**：アプリを閉じても音が続き、通知・ロック画面・Bluetooth ボタンで操作できる。
+（＝上記の「← 実機」チェックを Issue で消化すること）
 
 ## M4 — プレイヤーUXの磨き込み
 

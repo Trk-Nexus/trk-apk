@@ -9,6 +9,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(TrkFilesPlugin.class);
+        registerPlugin(TrkMediaPlugin.class);
         // M2.5: 実機デバッグ用（chrome://inspect で selfTest 等を打てるように）。
         // M5 のリリースビルドでは無効化する（docs/ROADMAP.md M5 を参照）。
         android.webkit.WebView.setWebContentsDebuggingEnabled(true);

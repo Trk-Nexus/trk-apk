@@ -45,18 +45,27 @@ if (fs.existsSync(overlay)) {
 }
 
 /* index.html へ native-bridge の script タグを注入（**staged copy のみ**。上流は触らない）。
-   shared-folders.js より前でなければならない（library.js の canPickDir 判定が load 時の
-   showDirectoryPicker の有無に依存するため）。 */
+   最初の js ロード以前でなければならない：
+   - library.js の canPickDir 判定（load 時の showDirectoryPicker の有無）
+   - fx-dock.js の load 時 mediaSession キャプチャ（M3 の通知ブリッジ）
+   両方を満たすため「最初の <script src="js/…"> の前」に注入する（無ければ
+   shared-folders.js アンカーへフォールバック）。 */
 const bridgeScript = path.join(destination, "js", "native-bridge.js");
 if (fs.existsSync(bridgeScript)) {
   const indexPath = path.join(destination, "index.html");
   let html = fs.readFileSync(indexPath, "utf8");
   if (!html.includes("js/native-bridge.js")) {
-    const anchor = '<script src="js/shared-folders.js"></script>';
-    if (!html.includes(anchor)) throw new Error("anchor <script src=\"js/shared-folders.js\"> not found in index.html");
-    html = html.replace(anchor, '<script src="js/native-bridge.js"></script>\n' + anchor);
+    const firstJs = html.search(/<script src="js\/[^"]+"><\/script>/);
+    if (firstJs !== -1) {
+      html = html.slice(0, firstJs) + '<script src="js/native-bridge.js"></script>\n' + html.slice(firstJs);
+      console.log("Injected js/native-bridge.js before first js script");
+    } else {
+      const anchor = '<script src="js/shared-folders.js"></script>';
+      if (!html.includes(anchor)) throw new Error("anchor <script src=\"js/shared-folders.js\"> not found in index.html");
+      html = html.replace(anchor, '<script src="js/native-bridge.js"></script>\n' + anchor);
+      console.log("Injected js/native-bridge.js before shared-folders.js");
+    }
     fs.writeFileSync(indexPath, html);
-    console.log("Injected js/native-bridge.js before shared-folders.js");
   }
 }
 
