@@ -47,11 +47,13 @@ jobs:
 
       # Media3 FFmpeg 拡張（androidx/media の decoder_ffmpeg）。Maven 非公開のため自前ビルド。
       # README 検証済み: NDK r26b / FFmpeg release/6.0 / CMake 3.22.1 / ANDROID_ABI=24(=minSdk)
-      - name: Cache FFmpeg android-libs
+      # キャッシュは jni/ffmpeg 全体（ソース＋configure 生成ヘッダ avconfig.h＋android-libs）。
+      # android-libs だけだと CMake の include が欠けてビルドできないため（前回の失敗原因）。
+      - name: Cache FFmpeg（ソース＋生成ヘッダ＋静的ライブラリ一式）
         uses: actions/cache@v4
         with:
-          path: android/media3-ffmpeg/src/main/jni/ffmpeg/android-libs
-          key: ffmpeg-android-libs-${{ runner.os }}-r6.0-24-alac-ac3-eac3-dca-mlp-truehd-mp1-mp2-mp3-flac-opus-vorbis-aac-amrnb-amrwb-pcm_mulaw-pcm_alaw-v1
+          path: android/media3-ffmpeg/src/main/jni/ffmpeg
+          key: ffmpeg-jni-${{ runner.os }}-r6.0-24-alac-ac3-eac3-dca-mlp-truehd-mp1-mp2-mp3-flac-opus-vorbis-aac-amrnb-amrwb-pcm_mulaw-pcm_alaw-v2
 
       - name: Build FFmpeg static libs（decoder 拡張用）
         working-directory: android/media3-ffmpeg/src/main
@@ -81,23 +83,33 @@ jobs:
           test -d "$NDK_PATH"
           echo "PHASE=ndk ready $NDK_PATH"
           FFMPEG_MODULE_PATH="$(pwd)"
+          NEED_BUILD=0
           if [ ! -f jni/ffmpeg/android-libs/arm64-v8a/libavcodec.a ]; then
-            echo "PHASE=clone+build ffmpeg"
-            cd jni
-            if [ ! -d ffmpeg/.git ]; then
-              git clone --depth 1 --branch release/6.0 https://github.com/FFmpeg/FFmpeg.git ffmpeg
+            NEED_BUILD=1; echo "PHASE=android-libs missing → build"
+          elif [ ! -f jni/ffmpeg/libavutil/avconfig.h ]; then
+            NEED_BUILD=1; echo "PHASE=generated headers missing → build"
+          else
+            echo "PHASE=using cached ffmpeg tree"
+          fi
+          if [ "$NEED_BUILD" = "1" ]; then
+            if [ ! -d jni/ffmpeg/.git ]; then
+              HOLD=""
+              if [ -d jni/ffmpeg ]; then
+                HOLD="$(mktemp -d)"
+                mv jni/ffmpeg/android-libs "$HOLD/" 2>/dev/null || true
+                rm -rf jni/ffmpeg
+              else
+                mkdir -p jni
+              fi
+              git clone --depth 1 --branch release/6.0 https://github.com/FFmpeg/FFmpeg.git jni/ffmpeg
+              if [ -n "$HOLD" ] && [ -d "$HOLD/android-libs" ]; then mv "$HOLD/android-libs" jni/ffmpeg/; fi
             fi
-            cd ..
             ./jni/build_ffmpeg.sh "${FFMPEG_MODULE_PATH}" "${NDK_PATH}" linux-x86_64 24 \
               alac ac3 eac3 dca mlp truehd mp1 mp2 mp3 flac opus vorbis aac amrnb amrwb pcm_mulaw pcm_alaw
-          else
-            echo "PHASE=using cached android-libs"
-            if [ ! -d jni/ffmpeg/.git ]; then
-              git clone --depth 1 --branch release/6.0 https://github.com/FFmpeg/FFmpeg.git jni/ffmpeg
-            fi
           fi
           test -f jni/ffmpeg/android-libs/arm64-v8a/libavcodec.a
           test -f jni/ffmpeg/android-libs/armeabi-v7a/libavcodec.a
+          test -f jni/ffmpeg/libavutil/avconfig.h
           echo "PHASE=done"
 
       - name: Build debug APK

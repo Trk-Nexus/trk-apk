@@ -38,6 +38,7 @@
 | `READ_EXTERNAL_STORAGE` | Play 段（Android 12 以下） | 初回1回 | 同上 | 旧世代の外部ストレージ |
 | `POST_NOTIFICATIONS` | 全段 | 初回の再生開始時（通知が要るタイミングで） | 同上（一度許可すれば自動） | メディア通知・ロック画面操作 |
 | SAF ツリー許可（`takePersistableUriPermission`） | 全段の**代替・併用** | フォルダ選択の1回 | **永続して聞き直さない** | フォルダ単位の共有（上流 UI 互換） |
+| Download フォルダの読み取り（M3-P2.2） | 全段 | 設定「共有フォルダ」の「📥 Download を追加」1回（`TrkFiles.addDownloadFolder` が端末次第で**タップ0回**。弾れた場合のみピッカー1回） | **永続して聞き直さない**（永続付与または startIn=downloads のピッカーで `takePersistableUriPermission`） | Download 内の曲・動画を共有フォルダとして読む |
 
 ### C. 明示的に使わないもの
 

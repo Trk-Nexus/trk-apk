@@ -2,6 +2,7 @@
 package com.trk.agrg;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
 
@@ -35,10 +36,19 @@ public class TrkPlayerPlugin extends Plugin {
 
     private static final String TAG = "TrkPlayer";
     private static final long POS_POLL_MS = 250;
+    /* M3-P2.2 再生形式（設定の「再生形式」欄）: exoplayer=端末のみ / ffmpeg=FFmpeg優先 /
+       ffmpeg_ext=端末優先＋FFmpegフォールバック（既定＝Media3 FFmpeg 拡張）。 */
+    private static final String PREFS = "trk_player";
+    private static final String KEY_DECODER = "decoderMode";
+    private static final String MODE_EXOPLAYER = "exoplayer";
+    private static final String MODE_FFMPEG = "ffmpeg";
+    private static final String MODE_FFMPEG_EXT = "ffmpeg_ext";
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private ExoPlayer player;
     private String currentUri;
+    private String currentMime;
+    private String decoderMode = MODE_FFMPEG_EXT;
     private String lastError;
     private boolean polling = false;
 
@@ -57,21 +67,36 @@ public class TrkPlayerPlugin extends Plugin {
 
     @Override
     public void load() {
-        /* プレイヤーは最初の呼び出しで遅延生成（起動コストゼロ・web バックエンド運用に影響しない） */
+        /* プレイヤーは最初の呼び出しで遅延生成（起動コストゼロ・web バックエンド運用に影響しない）。
+           再生形式は永続化された値を読み込んでおく（JS 側の localStorage と setPlayerDecoder が同期する）。 */
+        try {
+            SharedPreferences sp = getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String m = sp.getString(KEY_DECODER, MODE_FFMPEG_EXT);
+            if (MODE_EXOPLAYER.equals(m) || MODE_FFMPEG.equals(m) || MODE_FFMPEG_EXT.equals(m)) decoderMode = m;
+        } catch (Throwable t) {
+            decoderMode = MODE_FFMPEG_EXT;
+        }
+    }
+
+    /** 再生形式 → DefaultRenderersFactory の拡張レンダラモード。 */
+    private static int extensionModeOf(String mode) {
+        if (MODE_EXOPLAYER.equals(mode)) return DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF;
+        if (MODE_FFMPEG.equals(mode)) return DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER;
+        return DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON;   /* ffmpeg_ext（既定） */
     }
 
     private ExoPlayer ensurePlayer() {
         if (player == null) {
             Context ctx = getContext();
-            /* M3-P2.1 安定化:
-               - EXTENSION_RENDERER_MODE_ON … 端末の MediaCodec が使える曲はそちら、
-                 使えない曲だけ FFmpeg 拡張（android/media3-ffmpeg・ALAC/AC3/DTS 等）にフォールバック。
-                 FfmpegLibrary.supportsFormat() はビルド済みデコーダを実行時確認するため、
-                 未コンパイルのコーデックは無害に「非対象」となる。
+            /* M3-P2.1/P2.2 安定化（再生形式で選ぶ）:
+               - exoplayer … EXTENSION_RENDERER_MODE_OFF（端末の MediaCodec のみ）
+               - ffmpeg     … PREFER（FFmpeg のソフトデコードを優先。ビルドに無い h264/hevc 等は
+                              supportsFormat が false を返すので映像側は自動的に端末へ落ちる）
+               - ffmpeg_ext … ON（＝Media3 FFmpeg 拡張。端末優先・対応外を FFmpeg が受ける＝既定）
                - setEnableDecoderFallback(true) … 端末デコーダの初期化失敗時に代替デコーダへ
                  （「ある曲は鳴る・鳴らない」の端末依存バグを吸収）。 */
             DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(ctx)
-                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                .setExtensionRendererMode(extensionModeOf(decoderMode))
                 .setEnableDecoderFallback(true);
             player = new ExoPlayer.Builder(ctx, renderersFactory).build();
             player.addListener(new Player.Listener() {
@@ -111,6 +136,7 @@ public class TrkPlayerPlugin extends Plugin {
     private JSObject status() {
         JSObject o = new JSObject();
         o.put("uri", currentUri == null ? "" : currentUri);
+        o.put("decoderMode", decoderMode);
         if (player == null) {
             o.put("idle", true);
             o.put("playing", false);
@@ -155,6 +181,7 @@ public class TrkPlayerPlugin extends Plugin {
             try {
                 ExoPlayer p = ensurePlayer();
                 currentUri = uri;
+                currentMime = mime;
                 lastError = null;
                 MediaItem.Builder item = new MediaItem.Builder().setUri(uri);
                 /* MIME ヒント（/trk-file の m= パラメータ由来）で抽出器・レンダラ選択を安定させる */
@@ -272,6 +299,56 @@ public class TrkPlayerPlugin extends Plugin {
                 call.resolve(status());
             } catch (Throwable t) {
                 call.reject("getStatus failed: " + t.getMessage());
+            }
+        });
+    }
+
+    /**
+     * M3-P2.2：再生形式の切替（設定の「再生形式」欄）。
+     * exoplayer / ffmpeg / ffmpeg_ext（既定）を永続化し、プレイヤーが居れば
+     * 位置と再生状態を保ったまま作り直す（設定変更で現在の曲を止めない）。
+     */
+    @PluginMethod
+    public void setDecoderMode(PluginCall call) {
+        String mode = call.getString("mode");
+        if (!MODE_EXOPLAYER.equals(mode) && !MODE_FFMPEG.equals(mode) && !MODE_FFMPEG_EXT.equals(mode)) {
+            call.reject("mode must be exoplayer|ffmpeg|ffmpeg_ext");
+            return;
+        }
+        final String m = mode;
+        main.post(() -> {
+            try {
+                decoderMode = m;
+                getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit().putString(KEY_DECODER, m).apply();
+                if (player != null) {
+                    long pos = player.getCurrentPosition();
+                    boolean wasPlaying = player.isPlaying();
+                    String uri = currentUri;
+                    String mime = currentMime;
+                    main.removeCallbacks(posTick);
+                    polling = false;
+                    player.release();
+                    player = null;
+                    lastError = null;
+                    if (uri != null && !uri.isEmpty()) {
+                        ExoPlayer p = ensurePlayer();
+                        MediaItem.Builder b = new MediaItem.Builder().setUri(uri);
+                        if (mime != null && !mime.isEmpty() && !"application/octet-stream".equals(mime)) {
+                            b.setMimeType(mime);
+                        }
+                        p.setMediaItem(b.build());
+                        p.prepare();
+                        if (pos > 0) p.seekTo(pos);
+                        if (wasPlaying) p.play();
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("decoderMode", decoderMode);
+                call.resolve(ret);
+            } catch (Throwable t) {
+                call.reject("setDecoderMode failed: " + t.getMessage());
             }
         });
     }

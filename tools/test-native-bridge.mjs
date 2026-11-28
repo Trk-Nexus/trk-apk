@@ -23,6 +23,13 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 globalThis.window = globalThis;
 globalThis.document = { documentElement: { dataset: {} } };
 globalThis.sessionStorage = { getItem: () => null, setItem: () => {} };
+/* M3-P2.2: 再生形式（localStorage 保存の検証用） */
+const __ls = new Map();
+globalThis.localStorage = {
+  getItem: (k) => (__ls.has(k) ? __ls.get(k) : null),
+  setItem: (k, v) => { __ls.set(k, String(v)); },
+  removeItem: (k) => { __ls.delete(k); }
+};
 globalThis.location = {
   origin: "https://localhost",
   hostname: "localhost",
@@ -67,6 +74,7 @@ globalThis.Capacitor = {
       async stop() { this.calls.push(["stop"]); },
       async setVolume({ volume }) { this.calls.push(["volume", volume]); },
       async setPlaybackRate({ rate }) { this.calls.push(["rate", rate]); },
+      async setDecoderMode({ mode }) { this.calls.push(["setDecoderMode", mode]); return { ok: true, decoderMode: mode }; },
       async addListener(name, cb) { this.calls.push(["addListener", name]); this.stateCb = cb; return { remove() {} }; }
     }
   }
@@ -353,6 +361,31 @@ await new Promise(r => setTimeout(r, 0));
 assert(!TP.calls.some(c => c[0] === "load"), "プレイヤーモード外では native load しない");
 T.setPlayerBackend("web");
 delete globalThis._trkMediaPlayerMode;
+
+/* ============ section15: 再生形式（P2.2）・Download 追加・🎬動画フラグ ============ */
+assert(T.playerDecoder === "ffmpeg_ext", "再生形式の既定は ffmpeg_ext（Media3 FFmpeg 拡張）");
+TP.calls.length = 0;
+assert(T.setPlayerDecoder("exoplayer") === "exoplayer", "setPlayerDecoder が値を返す");
+await new Promise(r => setTimeout(r, 0));
+assert(__ls.get("trk_player_decoder") === "exoplayer", "再生形式を localStorage に保存");
+assert(TP.calls.some(c => c[0] === "setDecoderMode" && c[1] === "exoplayer"), "Java へ setDecoderMode を送る");
+assert(T.setPlayerDecoder("ffmpeg") === "ffmpeg", "ffmpeg（FFmpeg 優先）へ切替");
+assert(T.playerDecoder === "ffmpeg", "playerDecoder getter が追従");
+let threw = false;
+try { T.setPlayerDecoder("vorbis-only"); } catch (_) { threw = true; }
+assert(threw, "未知の再生形式はスロー");
+assert(T.setPlayerDecoder("ffmpeg_ext") === "ffmpeg_ext", "ffmpeg_ext へ戻す");
+
+/* setPlayerBackend(\"native\") は選択中の再生形式を Java へ再送する（二重保存の齟齬防止） */
+TP.calls.length = 0;
+T.setPlayerBackend("native");
+await new Promise(r => setTimeout(r, 0));
+assert(TP.calls.some(c => c[0] === "setDecoderMode" && c[1] === "ffmpeg_ext"), "backend 切替時に再生形式を同期");
+T.setPlayerBackend("web");
+
+/* markMvSongs: music フォルダの .mp4/.webm/.mov に 🎬 を付ける（上流 VIDEO_ONLY_EXT の不足を補完）。
+   Node スタブでは folderSongs が無いため安全に false を返すだけ。 */
+assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安全に false");
 
 console.log(failed ? `\n${failed} test(s) FAILED` : "\nall tests passed");
 process.exit(failed ? 1 : 0);
