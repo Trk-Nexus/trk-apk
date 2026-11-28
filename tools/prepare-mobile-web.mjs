@@ -44,6 +44,40 @@ if (fs.existsSync(overlay)) {
   if (count) console.log(`Overlay applied: ${count} top-level entries from apk/`);
 }
 
+/* スキン集（apk/skins/*.css）は **拡張子を残して** 配る：上流は CSS を集めないので overlay の
+   コピー対象から漏れる。ブラウズ画面の見た目はこの CSS でも差し替えられる（apk/css/apk-ux.css の
+   変数を上書きする）。 */
+{
+  const skinsFrom = path.join(root, "apk", "skins");
+  const skinsTo = path.join(destination, "skins");
+  if (fs.existsSync(skinsFrom)) {
+    fs.mkdirSync(skinsTo, { recursive: true });
+    let n = 0;
+    for (const f of fs.readdirSync(skinsFrom)) {
+      if (!f.endsWith(".css")) continue;                 /* README.md は配らない */
+      fs.copyFileSync(path.join(skinsFrom, f), path.join(skinsTo, f));
+      n++;
+    }
+    /* 説明書（README.md）はアプリには入れない */
+    for (const extra of fs.readdirSync(skinsTo)) {
+      if (!extra.endsWith(".css")) fs.rmSync(path.join(skinsTo, extra), { force: true });
+    }
+    if (n) console.log(`Copied ${n} skin(s) to skins/`);
+    /* スキンは index.html で読み込む（apk-ux.css の後に置く＝変数を上書きできる） */
+    const htmlPath = path.join(destination, "index.html");
+    let h = fs.readFileSync(htmlPath, "utf8");
+    const missing = fs.readdirSync(skinsTo).filter(f => f.endsWith(".css") && !h.includes(`skins/${f}`)).sort();
+    if (missing.length) {
+      const at = h.lastIndexOf("</head>");
+      if (at === -1) throw new Error("</head> not found in index.html");
+      const tags = missing.map(f => `<link rel="stylesheet" href="skins/${f}">`).join("\n");
+      h = h.slice(0, at) + tags + "\n" + h.slice(at);
+      fs.writeFileSync(htmlPath, h);
+      console.log(`Injected ${missing.length} skin stylesheet(s) before </head>`);
+    }
+  }
+}
+
 /* index.html へ native-bridge の script タグを注入（**staged copy のみ**。上流は触らない）。
    最初の js ロード以前でなければならない：
    - library.js の canPickDir 判定（load 時の showDirectoryPicker の有無）
@@ -87,8 +121,12 @@ if (fs.existsSync(bridgeScript)) {
   if (fs.existsSync(apkJs) && !html.includes("js/apk-ux.js")) {
     const at = html.lastIndexOf("</body>");
     if (at === -1) throw new Error("</body> not found in index.html");
-    html = html.slice(0, at) + '<script src="js/apk-ux.js"></script>\n' + html.slice(at);
-    console.log("Injected js/apk-ux.js before </body>");
+    /* apk-browse.js を先に読む（apk-ux.js が window.TrkBrowse を入口に使う） */
+    const browseJs = '<script src="js/apk-browse.js"></script>\n';
+    const inject = (fs.existsSync(path.join(destination, "js", "apk-browse.js")) ? browseJs : "")
+      + '<script src="js/apk-ux.js"></script>\n';
+    html = html.slice(0, at) + inject + html.slice(at);
+    console.log("Injected js/apk-browse.js + js/apk-ux.js before </body>");
   }
   fs.writeFileSync(indexPath, html);
 }

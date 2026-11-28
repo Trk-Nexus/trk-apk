@@ -1,0 +1,14 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* ネオン — 濃い紫＋シアン。暗い部屋で映える */
+#trkBrowse[data-skin="neon"] {
+  --trk-browse-bg: radial-gradient(circle at 80% 0%, #3a1155, #0a0413 60%), linear-gradient(200deg, #12082a, #05010a);
+  --trk-browse-fg: #f3e9ff;
+  --trk-browse-muted: #b39ad6;
+  --trk-browse-accent: #4dffe0;
+  --trk-browse-row: rgba(77, 255, 224, .07);
+  --trk-browse-row-active: rgba(77, 255, 224, .2);
+  --trk-browse-line: rgba(210, 140, 255, .22);
+  --trk-browse-radius: 12px;
+}
+#trkBrowse[data-skin="neon"] .trkBrowseAdd { color: #06131a; }
+#trkBrowse[data-skin="neon"] .trkBrowseRow { border-color: rgba(210, 140, 255, .12); }

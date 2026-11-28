@@ -176,268 +176,17 @@
     window.addEventListener("pointercancel", onUp, { passive: true, capture: true });
   }
 
-  /* ================= 3. 全ファイルのブラウズ ================= */
+  /* ================= 3. 全ファイルのブラウズ（本体は apk/js/apk-browse.js） =================
+     画面・検索・並べ替え・スキンは apk-browse.js（window.TrkBrowse）が持つ。
+     ここは入口（設定のボタン・曲一覧のボタン）から呼ぶ薄い橋渡しだけにする。 */
 
-  const browse = {
-    root: null, path: "", stack: [], files: [], node: null, listNode: null, pathNode: null, titleNode: null
-  };
-
-  const library = () => {
-    try { return (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.TrkLibrary) || null; } catch (_) { return null; }
-  };
-
-  /* 曲・動画として読めるもの（trk の MEDIA_EXT を拡張。上流の一覧に載らない形式も拾う） */
-  const MEDIA_EXT_EXTRA = ["m4a", "aac", "flac", "mp3", "ogg", "oga", "opus", "wav", "mka", "mkv", "mp4", "m4v",
-    "webm", "avi", "mpg", "mpeg", "m2ts", "ts", "alac", "ape", "wv", "dsf", "dff", "aiff", "aif", "mpc", "tta"];
-  const SUB_EXT = ["srt", "vtt", "lrc", "txt"];
-  const extOf = name => {
-    const s = String(name || "");
-    const i = s.lastIndexOf(".");
-    return i > 0 ? s.slice(i + 1).toLowerCase() : "";
-  };
-
-  function el(tag, cls, text) {
-    const n = document.createElement(tag);
-    if (cls) n.className = cls;
-    if (text != null) n.textContent = text;
-    return n;
+  function openBrowser(opts) {
+    const b = window.TrkBrowse;
+    if (!b || typeof b.open !== "function") { toast("この画面は APK でだけ使えます"); return; }
+    try { Promise.resolve(b.open(opts || {})).catch(e => console.error(e)); } catch (e) { console.error(e); }
   }
-
-  function fmtSize(bytes) {
-    const n = Number(bytes) || 0;
-    if (n <= 0) return "";
-    if (n < 1024) return n + " B";
-    if (n < 1024 * 1024) return (n / 1024).toFixed(0) + " KB";
-    if (n < 1024 * 1024 * 1024) return (n / 1048576).toFixed(1) + " MB";
-    return (n / 1073741824).toFixed(2) + " GB";
-  }
-
-  async function openBrowser() {
-    const lib = library();
-    if (!lib || typeof lib.listRoots !== "function") {
-      toast("この画面は APK でだけ使えます");
-      return;
-    }
-    buildBrowser();
-    browse.node.hidden = false;
-    document.body.classList.add("trkBrowseOpen");
-    browse.listNode.textContent = "";
-    const note = el("div", "trkBrowseNote", "📂 読み込み中…");
-    browse.listNode.append(note);
-    try {
-      const res = await lib.listRoots({});
-      browse.root = res || {};
-      browse.stack = [];
-      browse.path = "";
-      renderRoots();
-    } catch (e) {
-      console.error(e);
-      note.textContent = "フォルダーを読めませんでした（全ファイルアクセスの許可を確認してください）";
-    }
-  }
-
   function closeBrowser() {
-    if (!browse.node) return;
-    browse.node.hidden = true;
-    document.body.classList.remove("trkBrowseOpen");
-  }
-
-  function buildBrowser() {
-    if (browse.node) return browse.node;
-    const wrap = el("div", "trkBrowseOverlay");
-    wrap.id = "trkBrowse";
-    wrap.hidden = true;
-    wrap.setAttribute("role", "dialog");
-    wrap.setAttribute("aria-modal", "true");
-    wrap.setAttribute("aria-label", "ファイルを見る");
-
-    const head = el("div", "trkBrowseHead");
-    const back = el("button", "trkBrowseBack", "←");
-    back.type = "button";
-    back.setAttribute("aria-label", "上のフォルダーへ");
-    back.addEventListener("click", () => goUp());
-    browse.titleNode = el("strong", "trkBrowseTitle", "ファイルを見る");
-    const close = el("button", "trkBrowseClose", "✕");
-    close.type = "button";
-    close.setAttribute("aria-label", "閉じる");
-    close.addEventListener("click", closeBrowser);
-    head.append(back, browse.titleNode, close);
-
-    browse.pathNode = el("div", "trkBrowsePath", "");
-    browse.listNode = el("div", "trkBrowseList");
-    browse.listNode.setAttribute("role", "list");
-
-    const foot = el("div", "trkBrowseFoot");
-    const addAll = el("button", "trkBrowseAdd", "🎵 このフォルダーの曲をまとめて読み込む");
-    addAll.type = "button";
-    addAll.addEventListener("click", () => addFolderToLibrary());
-    foot.append(addAll);
-
-    wrap.append(head, browse.pathNode, browse.listNode, foot);
-    wrap.addEventListener("keydown", e => { if (e.key === "Escape") { e.preventDefault(); goUp(); } });
-    document.body.append(wrap);
-    browse.node = wrap;
-    return wrap;
-  }
-
-  function renderRoots() {
-    const roots = (browse.root && browse.root.roots) || [];
-    browse.titleNode.textContent = "ファイルを見る";
-    browse.pathNode.textContent = browse.root && browse.root.allFiles === false
-      ? "全ファイルアクセスが許可されていません（設定 → 全ファイルアクセス）"
-      : "内部メモリ・SD カード";
-    browse.listNode.textContent = "";
-    if (!roots.length) {
-      browse.listNode.append(el("div", "trkBrowseNote", "読み込める場所がありません"));
-      return;
-    }
-    for (const r of roots) {
-      const row = rowFor({ kind: "dir", name: r.name, path: r.path, count: "" });
-      browse.listNode.append(row);
-    }
-  }
-
-  function rowFor(entry) {
-    const row = el("button", "trkBrowseRow");
-    row.type = "button";
-    row.setAttribute("role", "listitem");
-    const icon = el("span", "trkBrowseIcon", entry.kind === "dir" ? "📁" : iconFor(entry.name));
-    const name = el("span", "trkBrowseName", entry.name);
-    const meta = el("span", "trkBrowseMeta", entry.kind === "dir"
-      ? (entry.count === "" ? "" : String(entry.count) + " 項目")
-      : [fmtSize(entry.size), extOf(entry.name).toUpperCase()].filter(Boolean).join(" · "));
-    row.append(icon, name, meta);
-    row.addEventListener("click", () => {
-      if (entry.kind === "dir") openDir(entry);
-      else addFiles([entry]);
-    });
-    return row;
-  }
-
-  function iconFor(name) {
-    const ext = extOf(name);
-    if (["mp4", "m4v", "mkv", "webm", "avi", "mpg", "mpeg", "m2ts", "ts"].includes(ext)) return "🎬";
-    if (MEDIA_EXT_EXTRA.includes(ext)) return "🎵";
-    if (SUB_EXT.includes(ext)) return "💬";
-    if (["jpg", "jpeg", "png", "webp", "bmp"].includes(ext)) return "🖼";
-    return "📄";
-  }
-
-  async function openDir(entry) {
-    const lib = library();
-    if (!lib || typeof lib.listDir !== "function") return;
-    browse.listNode.textContent = "";
-    browse.listNode.append(el("div", "trkBrowseNote", "読み込み中…"));
-    try {
-      const res = await lib.listDir({ path: entry.path });
-      browse.path = res.path || entry.path;
-      browse.titleNode.textContent = res.name || entry.name;
-      browse.pathNode.textContent = browse.path;
-      browse.stack.push({ path: browse.path, name: browse.titleNode.textContent });
-      browse.files = (res.files || []).map(f => ({ kind: "file", ...f }));
-      renderEntries(res);
-    } catch (e) {
-      console.error(e);
-      browse.listNode.textContent = "";
-      browse.listNode.append(el("div", "trkBrowseNote", "開けませんでした（権限が無いフォルダーかもしれません）"));
-    }
-  }
-
-  function renderEntries(res) {
-    browse.listNode.textContent = "";
-    const dirs = res.dirs || [], files = res.files || [];
-    if (!dirs.length && !files.length) {
-      browse.listNode.append(el("div", "trkBrowseNote", "このフォルダーは空です"));
-      return;
-    }
-    for (const d of dirs) browse.listNode.append(rowFor({ kind: "dir", ...d }));
-    for (const f of files) browse.listNode.append(rowFor({ kind: "file", ...f }));
-    if (res.truncated) browse.listNode.append(el("div", "trkBrowseNote", "多すぎるため途中まで表示しています"));
-  }
-
-  function goUp() {
-    if (!browse.stack.length) { closeBrowser(); return; }
-    saveSwipe();
-    browse.stack.pop();
-    const prev = browse.stack[browse.stack.length - 1];
-    if (!prev) { browse.path = ""; renderRoots(); return; }
-    openDir({ path: prev.path, name: prev.name });
-  }
-
-  function saveSwipe() { /* 予約（戻る位置の記憶は次の版で） */ }
-
-  /* ---- 選んだファイルを trk の曲一覧へ ----
-     上流の addSongFiles は MEDIA_EXT（mp3/m4a/flac/ogg/wav など）だけを受け付け、それ以外は
-     黙って捨てる。ブラウズは全ファイルを出すので、ここで
-       ・曲として読める形式 → addSongFiles（全形式を通すため MEDIA_EXT の外は Game1 の道）
-       ・それ以外（.mkv/.ts など）→ addVideoFiles（映像としての下調べつき）
-     を使い分ける。どちらも「一時の曲」として入る（ファイルは端末の中のまま）。 */
-  const AUDIO_EXT_X = ["mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav"];
-  const VIDEO_EXT_X = ["mp4", "m4v", "mkv", "webm", "mov", "avi", "mpg", "mpeg", "m2ts", "ts", "3gp", "ogv"];
-
-  function nativeFileOf(f) {
-    return {
-      name: f.name,
-      size: Math.max(0, Number(f.size) || 0),
-      type: String(f.mime || ""),
-      lastModified: Math.max(0, Number(f.modified) || Date.now()),
-      __trkNativeFile: String(f.uri)
-    };
-  }
-
-  async function addFiles(entries) {
-    const lib = window.Trk && window.Trk.library;
-    if (!lib) { toast("曲一覧に追加できませんでした"); return; }
-    const audio = [], video = [];
-    let skipped = 0;
-    for (const f of entries) {
-      if (!f || !f.uri) continue;
-      const ext = extOf(f.name);
-      if (VIDEO_EXT_X.includes(ext)) video.push(nativeFileOf(f));
-      else if (AUDIO_EXT_X.includes(ext)) audio.push(nativeFileOf(f));
-      else skipped++;                       /* 画像・PDF・字幕だけ等は曲にしない（一覧には出る） */
-    }
-    let added = 0;
-    try {
-      if (audio.length && typeof lib.addSongFiles === "function") { await lib.addSongFiles(audio); added += audio.length; }
-      if (video.length && typeof lib.addVideoFiles === "function") { await lib.addVideoFiles(video); added += video.length; }
-    } catch (e) {
-      console.error(e);
-    }
-    if (!added) toast(skipped ? "この種類のファイルは曲として読み込めません" : "曲一覧に追加できませんでした");
-    else toast(`🎵 ${added}件を曲一覧に追加しました${skipped ? `（${skipped}件は曲ではないので飛ばしました）` : ""}`);
-    if (added) closeBrowser();
-  }
-
-  async function addFolderToLibrary() {
-    /* このフォルダーを丸ごと読む（サブフォルダーも辿る）。端末の実フォルダーは SAF ではなく
-       パスなので、ネイティブの一覧をそのまま辿って集める。件数が多いと時間がかかるので、
-       途中経過を出しながら 1 回だけまとめて追加する。 */
-    if (!browse.path) { toast("先にフォルダーを開いてください"); return; }
-    const lib = library();
-    if (!lib || typeof lib.listDir !== "function") return;
-    const footBtn = browse.node && browse.node.querySelector ? browse.node.querySelector(".trkBrowseAdd") : null;
-    if (footBtn) { footBtn.disabled = true; footBtn.textContent = "📂 読み込んでいます…"; }
-    const files = [];
-    let dirs = 0;
-    const walk = async (path, depth) => {
-      if (depth > 8 || files.length > 3000) return;
-      let res;
-      try { res = await lib.listDir({ path }); } catch (_) { return; }
-      for (const f of (res.files || [])) {
-        const ext = extOf(f.name);
-        if (MEDIA_EXT_EXTRA.includes(ext) || VIDEO_EXT_X.includes(ext)) files.push(f);
-      }
-      for (const d of (res.dirs || [])) { dirs++; await walk(d.path, depth + 1); }
-    };
-    try {
-      await walk(browse.path, 0);
-    } finally {
-      if (footBtn) { footBtn.disabled = false; footBtn.textContent = "🎵 このフォルダーの曲をまとめて読み込む"; }
-    }
-    if (!files.length) { toast("このフォルダーには曲・動画がありません"); return; }
-    toast(`📂 ${files.length}件（${dirs}フォルダー）を読み込みます…`);
-    await addFiles(files);
+    try { if (window.TrkBrowse) window.TrkBrowse.close(); } catch (_) { /* noop */ }
   }
 
   /* ================= 設定 UI（設定 → オプション の下に足す） ================= */
@@ -557,25 +306,15 @@
       b.title = "端末のフォルダーをそのまま辿って曲を読み込みます（VLC の内部メモリ相当）";
       b.addEventListener("click", () => { openBrowser(); });
       anchor.insertAdjacentElement("afterend", b);
-      applySkinHook(b);
     } catch (_) { /* noop */ }
   }
 
-  /* スキン差し替えの入口：CSS 変数（--trk-browse-*）を変えるだけで見た目が変わる。
-     将来スキン集（apk/skins/*.css）から呼べるように、関数として公開しておく。 */
-  const SKIN_VARS = ["--trk-browse-bg", "--trk-browse-fg", "--trk-browse-muted", "--trk-browse-accent",
-    "--trk-browse-row", "--trk-browse-row-active", "--trk-browse-line"];
-  function applySkinHook(node, vars) {
-    /* 何もしない（既定は apk/css/apk-ux.css の変数）。スキンを当てるときの差し込み口。 */
-    void node; void vars;
-  }
-  function applyBrowseSkin(vars) {
+  /* 見た目（スキン）の入口。apk-browse.js のスキン集（night/paper/midnight/…）を切り替える。 */
+  function applyBrowseSkin(id) {
     try {
-      const wrap = browse.node || buildBrowser();
-      if (!wrap || !vars || typeof vars !== "object") return false;
-      for (const k of Object.keys(vars)) {
-        if (SKIN_VARS.includes(k)) wrap.style.setProperty(k, String(vars[k]));
-      }
+      const b = window.TrkBrowse;
+      if (!b || typeof b.applySkin !== "function") return false;
+      b.applySkin(id, { announce: true });
       return true;
     } catch (_) { return false; }
   }
@@ -637,6 +376,7 @@
     openBrowser,
     closeBrowser,
     applyBrowseSkin,
+    get browseSkins() { try { return window.TrkBrowse ? window.TrkBrowse.skins() : []; } catch (_) { return []; } },
     /* テスト用：スワイプの判定だけを抜き出して試せるようにする */
     swipeDecision(dx, dy, ms) {
       const down = swipeMode === "down" || swipeMode === "both";

@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* 桜 — ピンク。角を丸くして、やわらかい印象に */
+#trkBrowse[data-skin="sakura"] {
+  --trk-browse-bg: linear-gradient(165deg, #2b1a22, #130a0e 70%);
+  --trk-browse-fg: #ffeaf1;
+  --trk-browse-muted: #c89aa9;
+  --trk-browse-accent: #ff9ec2;
+  --trk-browse-row: rgba(255, 158, 194, .08);
+  --trk-browse-row-active: rgba(255, 158, 194, .22);
+  --trk-browse-line: rgba(255, 158, 194, .18);
+  --trk-browse-radius: 16px;
+}
+#trkBrowse[data-skin="sakura"] .trkBrowseAdd { color: #2a0b17; }

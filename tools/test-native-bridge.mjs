@@ -13,7 +13,7 @@
  *
  * 実行：node tools/test-native-bridge.mjs （CI の build前に走る）
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -700,6 +700,215 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
     "TrkLibrary：全ファイルのブラウズ（listRoots / listDir）");
   assert(/safeDir\(/.test(libJ) && /contains\("\.\."\)/.test(libJ), "listDir は .. で外へ出られない");
   assert(/MAX_BROWSE_ENTRIES/.test(libJ), "1フォルダーの件数に上限（固まらない）");
+}
+
+
+
+/* ============ 2026-11-28（M3.6）: ブラウズの検索・並べ替え・選択・スキン ============
+   apk/js/apk-browse.js は本物の DOM を触るので、最小の「本物っぽい」document を用意して
+   実際に画面を組み立て、検索・並べ替え・絞り込み・選択が効くことを確かめる。 */
+{
+  /* ---- 超小型 DOM（createElement / append / classList / querySelectorAll だけ） ---- */
+  class FakeClassList {
+    constructor(node) { this.node = node; this.set = new Set(); }
+    add(...c) { for (const x of c) this.set.add(x); this.node._syncClass(); }
+    remove(...c) { for (const x of c) this.set.delete(x); this.node._syncClass(); }
+    toggle(c, on) { if (on === undefined) on = !this.set.has(c); if (on) this.set.add(c); else this.set.delete(c); this.node._syncClass(); return on; }
+    contains(c) { return this.set.has(c); }
+  }
+  class FakeNode {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase(); this.children = []; this.parent = null;
+      this._text = ""; this._className = ""; this.dataset = {}; this.style = { setProperty(k, v) { this[k] = v; } };
+      this.attrs = {}; this.listeners = {}; this.hidden = false; this.disabled = false; this.id = ""; this.value = "";
+      this.classList = new FakeClassList(this);
+      this._className = "";
+    }
+    /* 実物と同じく className と classList は同じものを指す */
+    set className(v) { this._className = String(v || ""); this.classList.set = new Set(this._className.split(/\s+/).filter(Boolean)); }
+    get className() { return this._className; }
+    _syncClass() { this._className = [...this.classList.set].join(" "); }
+    set textContent(v) { this._text = String(v == null ? "" : v); this.children = []; }
+    get textContent() { return this._text + this.children.map(c => c.textContent).join(""); }
+    append(...nodes) { for (const n of nodes) { if (n) { n.parent = this; this.children.push(n); } } }
+    insertAdjacentElement(_pos, n) { n.parent = this.parent; this.parent && this.parent.children.push(n); return n; }
+    setAttribute(k, v) { this.attrs[k] = String(v); if (k === "id") this.id = String(v); }
+    getAttribute(k) { return this.attrs[k] == null ? null : this.attrs[k]; }
+    removeAttribute(k) { delete this.attrs[k]; }
+    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+    removeEventListener() {}
+    click() { for (const fn of (this.listeners.click || [])) fn({ preventDefault() {}, stopPropagation() {}, target: this }); }
+    focus() {}
+    querySelectorAll(sel) {
+      const out = [];
+      if (sel === "*") { const walkAll = n => { for (const c of n.children) { out.push(c); walkAll(c); } }; walkAll(this); return out; }
+      /* "button[data-sort]" と ".trkBrowseChip[data-sort]" の 2 種類だけ対応 */
+      const want = /^([.\w]*?)(?:\[data-([\w-]+)(?:="([^"]*)")?\])?$/.exec(sel.trim());
+      const cls = want && want[1] && want[1].startsWith(".") ? want[1].slice(1) : "";
+      const tag = want && want[1] && !want[1].startsWith(".") ? want[1] : "";
+      const walk = n => {
+        for (const c of n.children) {
+          const tagOk = !tag || c.tagName === tag.toUpperCase();
+          const clsOk = !cls || c.className.split(" ").includes(cls);
+          const attrOk = !(want && want[2]) || (want[3] === undefined ? c.dataset[want[2]] !== undefined : String(c.dataset[want[2]]) === want[3]);
+          if (tagOk && clsOk && attrOk) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+  const body = new FakeNode("body");
+  body.classList = new FakeClassList(body);
+  const created = [];                                   /* 作った要素（id 引き・全走査用） */
+  globalThis.document = {
+    body,
+    documentElement: { dataset: {} },
+    createElement(t) { const n = new FakeNode(t); created.push(n); return n; },
+    getElementById: id => created.find(n => n.id === id) || null,
+    querySelectorAll(sel) { if (sel === "*") return created.slice(); return body.querySelectorAll(sel); },
+    addEventListener() {}
+  };
+  globalThis.window.addEventListener = globalThis.window.addEventListener || (() => {});
+  delete globalThis.TrkBrowse;
+
+  const browseSrc = readFileSync(join(root, "apk", "js", "apk-browse.js"), "utf8");
+  (0, eval)(browseSrc);
+  const B = globalThis.TrkBrowse;
+  assert(!!B && B.version === 1, "apk-browse.js が TrkBrowse を公開");
+
+  /* ---- 種類の判定 ---- */
+  assert(B.kindOf("song.flac") === "audio" && B.kindOf("MV.MKV") === "video", "拡張子から曲／動画を判定（大文字も）");
+  assert(B.kindOf("lyrics.lrc") === "sub" && B.kindOf("jacket.jpg") === "image", "字幕・画像も判定");
+  assert(B.kindOf("README") === "other", "拡張子なしはその他");
+
+  /* ---- 並べ替え（純粋な関数） ---- */
+  const files = [
+    { kind: "file", name: "曲10.mp3", size: 300, modified: 1000 },
+    { kind: "file", name: "曲2.mp3", size: 100, modified: 3000 },
+    { kind: "dir", name: "ZZZ" },
+    { kind: "file", name: "Movie.mp4", size: 200, modified: 2000 },
+    { kind: "dir", name: "AAA" }
+  ];
+  const nameAsc = B.applyView(files, { sort: "name-asc" });
+  assert(nameAsc.dirs.map(d => d.name).join(",") === "AAA,ZZZ", "フォルダーは常に先頭（名前順）");
+  assert(nameAsc.files.map(f => f.name).join(",") === "Movie.mp4,曲2.mp3,曲10.mp3", "名前は数字を自然に並べる（曲2 < 曲10）");
+  const sizeDesc = B.applyView(files, { sort: "size-desc" });
+  assert(sizeDesc.files.map(f => f.name).join(",") === "曲10.mp3,Movie.mp4,曲2.mp3", "大きさの降順");
+  const dateAsc = B.applyView(files, { sort: "date-asc" });
+  assert(dateAsc.files.map(f => f.name).join(",") === "曲10.mp3,Movie.mp4,曲2.mp3", "更新日時の昇順");
+  const kindSort = B.applyView(files, { sort: "kind-asc" });
+  assert(kindSort.files.map(f => f.name).join(",") === "曲2.mp3,曲10.mp3,Movie.mp4", "種類の順（曲→動画→…。同じ種類の中は名前順）");
+  assert(B.parseSort("size-desc").key === "size" && B.parseSort("size-desc").dir === "desc", "保存する文字列を分解できる");
+  assert(B.parseSort("こわれた値").key === "name", "壊れた保存値は名前順に倒す");
+  assert(B.sortSpec("date", "desc") === "date-desc", "並べ替えの文字列を作れる");
+
+  /* ---- 検索・絞り込み ---- */
+  const q = B.applyView(files, { query: "曲", sort: "name-asc" });
+  assert(q.files.length === 2 && q.matched === 2, "検索はファイル名の部分一致（日本語も）");
+  assert(B.applyView(files, { query: "MP4" }).files.length === 1, "検索は大文字・小文字を区別しない");
+  const onlyAudio = B.applyView(files, { kind: "audio" });
+  assert(onlyAudio.files.length === 2 && onlyAudio.dirs.length === 2, "種類の絞り込みはフォルダーを残す");
+  assert(B.applyView(files, { query: "無い名前" }).files.length === 0, "見つからないときは 0 件");
+  const hidden = B.applyView(files, { kind: "video" });
+  assert(hidden.hidden === 2, "絞り込みで隠れた件数が分かる（曲2件が隠れる）");
+
+  /* ---- 画面を組み立てて、入力・ボタンが実際に効く ---- */
+  const opened = await B.open({});
+  assert(opened === true, "画面を開ける（ルート一覧）");
+  const overlay = document.getElementById("trkBrowse");
+  assert(!!overlay && overlay.hidden === false, "オーバーレイが表示される");
+  assert(overlay.dataset.skin === "night", "既定のスキンは夜");
+
+  /* スキン：data-skin が変わる／保存される／一覧が返る */
+  const skins = B.skins();
+  assert(skins.length >= 7 && skins.some(s => s.id === "paper"), "スキン集が 7 種類以上ある");
+  B.applySkin("paper");
+  assert(B.skin() === "paper" && overlay.dataset.skin === "paper", "スキンを切り替えると data-skin が変わる");
+  assert(localStorage.getItem("trk_apk_browse_skin") === "paper", "選んだスキンを覚える");
+  B.applySkin("存在しないスキン");
+  assert(B.skin() === "paper", "知らないスキンは無視する");
+  assert(B.registerSkin({ id: "custom", name: "自作", vars: { "--trk-browse-accent": "#f0f" } }) === true, "自作スキンを登録できる");
+  assert(B.registerSkin({ id: "custom", name: "重複" }) === false, "同じ id は二重登録しない");
+  B.applySkin("custom");
+  assert(overlay.style["--trk-browse-accent"] === "#f0f", "自作スキンは変数を直接当てる");
+  B.applySkin("night");
+
+  /* 検索：入力イベントで一覧が絞られる */
+  const input = overlay.querySelector(".trkBrowseSearchInput");
+  assert(!!input, "検索の入力欄がある");
+  input.value = "ぴか";
+  for (const fn of (input.listeners.input || [])) fn({ target: input });
+  assert(B.state().query === "ぴか", "検索語が state に入る");
+  input.value = "";
+  for (const fn of (input.listeners.input || [])) fn({ target: input });
+
+  /* 並べ替え：ボタンを押すと昇順→降順→別の列は昇順から */
+  const sortBtns = overlay.querySelectorAll(".trkBrowseChip[data-sort]");
+  /* 昇順・降順の切り替えボタンは chip ではないので、ここには 4 つだけ入る */
+  assert(sortBtns.length === 4, "並べ替えは 4 種類（名前・更新日時・大きさ・種類）");
+  sortBtns.find(b => b.dataset.sort === "size").click();
+  assert(B.state().sort === "size-asc", "押した列の昇順になる");
+  sortBtns.find(b => b.dataset.sort === "size").click();
+  assert(B.state().sort === "size-desc", "同じ列をもう一度押すと降順");
+  sortBtns.find(b => b.dataset.sort === "name").click();
+  assert(B.state().sort === "name-asc", "別の列は昇順から");
+  assert(localStorage.getItem("trk_apk_browse_sort") === "name-asc", "並べ替えを覚える");
+
+  const kindBtns = overlay.querySelectorAll(".trkBrowseChip[data-kind]");
+  assert(kindBtns.length === 5, "絞り込みは 5 種類（すべて＋4分類）");
+  kindBtns.find(b => b.dataset.kind === "video").click();
+  assert(B.state().kind === "video", "絞り込みが効く");
+  kindBtns.find(b => b.dataset.kind === "all").click();
+
+  const skinBtns = overlay.querySelectorAll(".trkBrowseChip[data-skin]");
+  assert(skinBtns.length === B.skins().length, "見た目のボタンは登録済みスキンの数だけ並ぶ（自作スキンも並ぶ）");
+  assert(skinBtns.some(b => b.dataset.skin === "custom"), "自作スキンがボタンとして出る");
+  skinBtns.find(b => b.dataset.skin === "forest").click();
+  assert(B.skin() === "forest" && overlay.dataset.skin === "forest", "画面のボタンからスキンを変えられる");
+  B.applySkin("night");
+
+  /* 見た目の開閉（既定は畳む） */
+  const skinToggle = document.getElementById("trkBrowseSkinToggle");
+  const skinRow = overlay.children.find(c => c.className.includes("trkBrowseSkinRow"));
+  assert(skinToggle && skinRow && skinRow.hidden === true, "スキンの列は既定で畳んである（一覧を圧迫しない）");
+  skinToggle.click();
+  assert(skinRow.hidden === false, "🎨 で開ける");
+  skinToggle.click();
+  assert(skinRow.hidden === true, "もう一度押すと閉じる");
+
+  /* 戻る：検索中はまず検索を消す（1回目の戻るで閉じてしまわない） */
+  B.setQuery("曲");
+  for (const fn of (overlay.listeners.keydown || [])) fn({ key: "Escape", preventDefault() {} });
+  assert(B.state().query === "" && B.isOpen(), "検索中の戻るは、まず検索を消す");
+  B.close();
+
+  /* 選択モード */
+  B.setSelectMode(true);
+  assert(B.state().selectMode === true, "選択モードに入れる");
+  B.setSelectMode(false);
+  assert(B.state().selectMode === false && B.state().selected.length === 0, "抜けると選択は消える");
+
+  B.close();
+  assert(B.isOpen() === false, "閉じられる");
+}
+
+/* スキン CSS の実在と、JS のスキン一覧の一致（片方だけ足して「出ない」を防ぐ） */
+{
+  const cssDir = join(root, "apk", "skins");
+  const cssFiles = readdirSync(cssDir).filter(f => f.endsWith(".css")).map(f => f.replace(/\.css$/, ""));
+  const js = readFileSync(join(root, "apk", "js", "apk-browse.js"), "utf8");
+  const ids = [...js.matchAll(/id:\s*"([a-z]+)",\s*name:/g)].map(m => m[1]);
+  assert(cssFiles.length >= 7, "apk/skins に 7 種類以上のスキンがある");
+  for (const id of ids) assert(cssFiles.includes(id), `内蔵スキン ${id} の CSS がある`);
+  for (const f of cssFiles) assert(ids.includes(f), `スキン ${f}.css が JS の一覧にある（選べる）`);
+  assert(readFileSync(join(cssDir, "hacker.css"), "utf8").includes("--trk-browse-font"), "等幅スキンは書体も変える");
+  const stage = readFileSync(join(root, "tools", "prepare-mobile-web.mjs"), "utf8");
+  assert(/skins\/\$\{f\}/.test(stage) && /Injected \$\{missing.length\} skin/.test(stage),
+    "staging がスキンの CSS を index.html に読み込ませる");
+  assert(stage.includes("apk-browse.js"), "staging が apk-browse.js を読み込ませる（apk-ux より先）");
 }
 
 console.log(failed ? `\n${failed} test(s) FAILED` : "\nall tests passed");

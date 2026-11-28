@@ -68,6 +68,62 @@ body.trkBrowseOpen { overflow: hidden; overscroll-behavior: none; }
   .trkBrowseHead strong { font-size: 15px; }
 }
 
+/* ---------- 検索・並べ替え・絞り込み・選択・見た目（M3.6） ---------- */
+
+.trkBrowseTools { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 0 6px 6px; }
+
+.trkBrowseSearch { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 10px;
+  border: 1px solid var(--trk-browse-line); border-radius: 12px; background: var(--trk-browse-row); }
+.trkBrowseSearchIcon { flex: none; font-size: 14px; opacity: .8; }
+.trkBrowseSearchInput { flex: 1 1 auto; min-width: 0; height: 42px; border: 0; outline: 0; background: transparent;
+  color: var(--trk-browse-fg); font: inherit; font-size: 15px; }
+.trkBrowseSearchInput::placeholder { color: var(--trk-browse-muted); }
+.trkBrowseSearchInput::-webkit-search-cancel-button { display: none; }
+.trkBrowseSearchClear { flex: none; min-width: 32px; min-height: 32px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--trk-browse-muted); font-size: 15px; cursor: pointer; }
+.trkBrowseSearchClear:active { background: var(--trk-browse-row-active); color: var(--trk-browse-fg); }
+
+/* 横に流れるチップ（並べ替え・種類・見た目）。指で横スワイプできる */
+.trkBrowseChips { display: flex; gap: 6px; overflow-x: auto; overflow-y: hidden; padding-bottom: 2px;
+  scrollbar-width: none; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
+.trkBrowseChips::-webkit-scrollbar { display: none; }
+.trkBrowseSeg { display: flex; gap: 6px; flex: none; }
+.trkBrowseSeg > button { flex: none; min-height: 38px; padding: 6px 12px; border-radius: 999px; cursor: pointer;
+  font: inherit; font-size: 13px; font-weight: 700; white-space: nowrap;
+  color: var(--trk-browse-fg); background: var(--trk-browse-row);
+  border: 1px solid var(--trk-browse-line); }
+.trkBrowseSeg > button.selected { color: var(--trk-browse-accent); border-color: var(--trk-browse-accent);
+  background: var(--trk-browse-row-active); }
+.trkBrowseDirBtn { min-width: 42px; font-size: 15px; }
+.trkBrowseSkinLabel { flex: none; align-self: center; color: var(--trk-browse-muted); font-size: 12px; font-weight: 700; }
+
+/* 一覧 */
+.trkBrowseRow.selected { border-color: var(--trk-browse-accent); background: var(--trk-browse-row-active); }
+.trkBrowseCheck { flex: none; min-width: 26px; text-align: center; font-size: 17px; color: var(--trk-browse-accent); }
+.trkBrowseRow[data-kind="audio"] .trkBrowseIcon,
+.trkBrowseRow[data-kind="video"] .trkBrowseIcon,
+.trkBrowseRow[data-kind="dir"] .trkBrowseIcon { filter: none; }
+.trkBrowseStatus { flex: none; min-height: 16px; padding: 0 8px 2px; color: var(--trk-browse-muted); font-size: 11px; }
+
+/* 操作（選択・まとめて読み込み） */
+.trkBrowseFootRow { display: flex; gap: 8px; margin-bottom: 8px; }
+.trkBrowseSelect, .trkBrowseLoadSel {
+  flex: 1 1 auto; min-height: 44px; border-radius: 12px; font: inherit; font-weight: 800; cursor: pointer;
+  color: var(--trk-browse-fg); background: var(--trk-browse-row); border: 1px solid var(--trk-browse-line);
+}
+.trkBrowseSelect.selected { color: var(--trk-browse-accent); border-color: var(--trk-browse-accent);
+  background: var(--trk-browse-row-active); }
+.trkBrowseLoadSel { flex: 1.4 1 auto; color: #19130b; background: var(--trk-browse-accent); border-color: var(--trk-browse-accent); }
+.trkBrowseLoadSel[disabled] { opacity: .45; cursor: default; }
+.trkBrowseLoadSel[hidden] { display: none !important; }
+.trkBrowseSkinRow { padding: 6px 6px 0; }
+
+/* 角の丸み・書体はスキンごとの変数に従う */
+.trkBrowseRow { border-radius: var(--trk-browse-radius, 12px); }
+.trkBrowseOverlay { font-family: var(--trk-browse-font, inherit); }
+.trkBrowseFoot, .trkBrowseSearch, .trkBrowseAdd { border-radius: var(--trk-browse-radius, 12px); }
+.trkBrowseBack, .trkBrowseClose { border-radius: var(--trk-browse-radius, 12px); }
+
 /* ---------- 設定（APK）の行 ---------- */
 .trkApkRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
 .trkApkRowLabel { flex: 0 0 auto; min-width: 10em; color: var(--ui-muted); font-size: 12px; }
@@ -134,3 +190,7 @@ body.trkBrowseOpen { overflow: hidden; overscroll-behavior: none; }
   .mediaControls { padding: 6px 10px 2px; }
   .mediaQueuePanel { min-height: 90px; }
 }
+
+/* 🎨 見た目の開閉ボタン（一覧を圧迫しないよう、スキンは畳んでおく） */
+.trkBrowseSkinToggle { align-self: flex-start; }
+.trkBrowseSkinRow[hidden] { display: none !important; }
