@@ -77,6 +77,38 @@ jobs:
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
+      # ブラウザ外（サンドボックス等）から APK を受け取る経路。
+      # artifact / release asset の配信先（blob.core.windows.net 等）が
+      # 到達できない環境でも、git（github.com）経由なら fetchできる。
+      # 毎回 force-push で1コミットに置き換えるのでリポジトリは肥大しない。
+      - name: Publish APK to apk-distribution branch
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          work=/tmp/apk-dist
+          rm -rf "$work" && mkdir -p "$work"
+          shopt -s nullglob
+          for f in android/app/build/outputs/apk/debug/*.apk; do
+            cp "$f" "$work/trk-debug.apk"
+          done
+          for f in android/app/build/outputs/apk/release/*.apk; do
+            cp "$f" "$work/$(basename "$f")"
+          done
+          [ -f "$work/trk-debug.apk" ] || { echo "::error::debug APK not found"; exit 1; }
+          printf '%s\n' "$GITHUB_SHA" > "$work/BUILD_SHA"
+          cd "$work"
+          git init -q -b apk-distribution
+          git add -A
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "trk APK build $GITHUB_SHA"
+          git push -q --force \
+            "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            HEAD:apk-distribution
+          echo "Published APK for $GITHUB_SHA"
+
       - name: Build release APK + AAB（署名前）
         if: startsWith(github.ref, 'refs/tags/')
         working-directory: android
