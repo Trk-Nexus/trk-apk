@@ -244,3 +244,78 @@ body.trkBrowseOpen { overflow: hidden; overscroll-behavior: none; }
 /* 全体スキンのとき、上流の背景（黒）をスキンの色に寄せる（--ui-bg が効かない箇所の埋め合わせ） */
 html[data-trk-skin] body { background: var(--ui-bg); }
 html[data-trk-skin] #stage { filter: none; }
+
+/* ---------- 🏠 お気に入りのホーム（M3.9） ----------
+   ねらい：「フォルダーを辿る」より速く、よく開く場所へ着く。
+   ・1 枚が大きく、名前と場所が一目で読める
+   ・いつもの操作（タップで開く）だけ。並べ替え・削除は「編集」に畳む
+   ・8 件までにして、下に「端末」を必ず置く（行き止まりを作らない） */
+.trkBrowseHomeBtn, .trkBrowseFavBtn {
+  flex: none; min-width: 44px; min-height: 44px; border-radius: 12px; cursor: pointer;
+  font: inherit; font-size: 18px; font-weight: 800;
+  color: var(--trk-browse-fg); background: var(--trk-browse-row);
+  border: 1px solid var(--trk-browse-line);
+}
+.trkBrowseHomeBtn:active, .trkBrowseFavBtn:active { transform: scale(.96); }
+.trkBrowseFavBtn { color: var(--trk-browse-muted); }
+.trkBrowseFavBtn.on { color: var(--trk-browse-accent); border-color: var(--trk-browse-accent);
+  background: var(--trk-browse-row-active); }
+.trkBrowseFavBtn[disabled] { opacity: .38; cursor: default; }
+
+.trkBrowseHomeHead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin: 14px 4px 6px; color: var(--trk-browse-muted);
+  font-size: 12px; font-weight: 800; letter-spacing: .06em; }
+.trkBrowseHomeHeadCount { padding: 1px 7px; border-radius: 999px; font-size: 11px;
+  color: var(--trk-browse-fg); background: var(--trk-browse-row-active); }
+.trkBrowseHomeHeadTools { margin-left: auto; display: flex; gap: 6px; }
+.trkBrowseHomeMini { min-height: 32px; padding: 2px 10px; border-radius: 999px; cursor: pointer;
+  font: inherit; font-size: 11px; font-weight: 700; color: var(--trk-browse-muted);
+  background: transparent; border: 1px solid var(--trk-browse-line); }
+.trkBrowseHomeMini.selected { color: var(--trk-browse-accent); border-color: var(--trk-browse-accent);
+  background: var(--trk-browse-row-active); }
+
+.trkBrowseHomeCard { display: flex; align-items: stretch; gap: 6px; margin-bottom: 6px;
+  border-radius: var(--trk-browse-radius, 12px); overflow: hidden;
+  background: var(--trk-browse-row); border: 1px solid var(--trk-browse-line); }
+.trkBrowseHomeCard.removed { opacity: 0; transform: translateX(-40px); transition: all .16s ease-in; }
+.trkBrowseHomeCard.swiping { background: var(--trk-browse-row-active); }
+.trkBrowseHomeCard.editing { border-color: var(--trk-browse-accent); }
+
+.trkBrowseHomeOpen { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 10px;
+  min-height: 60px; padding: 10px 12px; text-align: left; cursor: pointer; font: inherit;
+  color: var(--trk-browse-fg); background: transparent; border: 0;
+  touch-action: pan-y;                       /* 横スワイプは自前、縦はスクロールに譲る */
+  transition: transform .12s ease-out;
+  -webkit-user-select: none; user-select: none; }
+.trkBrowseHomeOpen:active { background: var(--trk-browse-row-active); }
+.trkBrowseHomeIcon { flex: none; width: 26px; text-align: center; font-size: 19px; }
+.trkBrowseHomeText { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.trkBrowseHomeName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 15px; font-weight: 700; line-height: 1.2; }
+.trkBrowseHomePath { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--trk-browse-muted); font-size: 11px; line-height: 1.2;
+  direction: rtl; text-align: left; }   /* 末尾（フォルダー名）が見えるように右から詰める */
+.trkBrowseHomeBadge { flex: none; padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 800;
+  color: var(--trk-browse-muted); border: 1px solid var(--trk-browse-line); }
+.trkBrowseHomeCard.auto { border-style: dashed; }
+
+.trkBrowseHomeMore { width: 100%; min-height: 44px; margin: 2px 0 8px; border-radius: 10px; cursor: pointer;
+  font: inherit; font-size: 13px; font-weight: 700; color: var(--trk-browse-accent);
+  background: transparent; border: 1px dashed var(--trk-browse-line); }
+.trkBrowseHomeMore:active { background: var(--trk-browse-row-active); }
+
+.trkBrowseHomeTools { flex: none; display: flex; align-items: center; gap: 2px; padding-right: 6px; }
+.trkBrowseHomeTool { min-width: 40px; min-height: 44px; border-radius: 9px; cursor: pointer;
+  font: inherit; font-size: 14px; font-weight: 800; color: var(--trk-browse-muted);
+  background: transparent; border: 1px solid transparent; }
+.trkBrowseHomeTool:active { background: var(--trk-browse-row-active); color: var(--trk-browse-fg); }
+.trkBrowseHomeTool[disabled] { opacity: .3; cursor: default; }
+
+.trkBrowseHomeSearch { border-style: dashed; margin-top: 2px; }
+.trkBrowseHomeRoots { border-style: dashed; }
+
+/* 画面が低いとき（横持ち）は、カードを少し詰める */
+@media (max-height: 480px) {
+  .trkBrowseHomeOpen { min-height: 52px; padding: 7px 12px; }
+  .trkBrowseHomeCard { margin-bottom: 4px; }
+}

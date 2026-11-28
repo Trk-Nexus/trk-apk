@@ -732,6 +732,12 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
     get textContent() { return this._text + this.children.map(c => c.textContent).join(""); }
     append(...nodes) { for (const n of nodes) { if (n) { n.parent = this; this.children.push(n); } } }
     insertAdjacentElement(_pos, n) { n.parent = this.parent; this.parent && this.parent.children.push(n); return n; }
+    insertBefore(n, ref) {
+      const i = this.children.indexOf(ref);
+      n.parent = this;
+      if (i < 0) this.children.push(n); else this.children.splice(i, 0, n);
+      return n;
+    }
     setAttribute(k, v) { this.attrs[k] = String(v); if (k === "id") this.id = String(v); }
     getAttribute(k) { return this.attrs[k] == null ? null : this.attrs[k]; }
     removeAttribute(k) { delete this.attrs[k]; }
@@ -776,7 +782,7 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
 
   const browseSrc = readFileSync(join(root, "apk", "js", "apk-browse.js"), "utf8");
   (0, eval)(browseSrc);
-  const B = globalThis.TrkBrowse;
+  let B = globalThis.TrkBrowse;
   assert(!!B && B.version === 1, "apk-browse.js が TrkBrowse を公開");
 
   /* ---- 種類の判定 ---- */
@@ -818,7 +824,7 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
   /* ---- 画面を組み立てて、入力・ボタンが実際に効く ---- */
   const opened = await B.open({});
   assert(opened === true, "画面を開ける（ルート一覧）");
-  const overlay = document.getElementById("trkBrowse");
+  let overlay = document.getElementById("trkBrowse");
   assert(!!overlay && overlay.hidden === false, "オーバーレイが表示される");
   assert(overlay.dataset.skin === "night", "既定のスキンは夜");
 
@@ -929,6 +935,226 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
   B.clearHistory();
   assert(hist.hidden === true, "全部消すと履歴の箱が隠れる");
 
+  /* ---- 🏠 お気に入り（M3.9） ---- */
+  /* 保存を消して、まっさらから */
+  localStorage.removeItem("trk_apk_browse_favs");
+  localStorage.removeItem("trk_apk_browse_recentdirs");
+  localStorage.removeItem("trk_apk_browse_fav_order");
+  B.close();
+  for (const n of document.querySelectorAll("*")) {
+    if (!n.id) continue;
+    n.textContent = "";
+    n.hidden = true;
+    n.id = "";                       /* 作り直すので、古い画面の id を外す */
+  }
+  delete globalThis.TrkBrowse;
+  (0, eval)(readFileSync(join(root, "apk", "js", "apk-browse.js"), "utf8"));
+  const B2 = globalThis.TrkBrowse;
+  overlay = document.getElementById("trkBrowse");
+  assert(B2.favs().length === 0, "最初はお気に入りが空");
+
+  B2.addFav({ path: "/storage/emulated/0/Download", name: "Download" });
+  B2.addFav({ path: "/storage/emulated/0/Music", name: "Music" });
+  assert(B2.favs().length === 2, "お気に入りに追加できる");
+  assert(B2.isFav("/storage/emulated/0/Download") === true, "登録済みか判定できる");
+  assert(B2.addFav({ path: "/storage/emulated/0/Download", name: "Download" }) === false, "同じフォルダーは二重に追加しない");
+  assert(JSON.parse(localStorage.getItem("trk_apk_browse_favs")).length === 2, "お気に入りは保存される");
+
+  /* 並べ替え（↑↓） */
+  const before = B2.favs().map(f => f.name).join(",");
+  B2.moveFav("/storage/emulated/0/Music", -1);
+  assert(B2.favs().map(f => f.name).join(",") === "Music,Download", `↑ で 1 つ上へ: ${before} → ${B2.favs().map(f => f.name).join(",")}`);
+  assert(B2.moveFav("/storage/emulated/0/Music", -1) === false, "先頭より上へは動かせない（落ちない）");
+  B2.moveFav("/storage/emulated/0/Music", 1);
+  assert(B2.favs().map(f => f.name).join(",") === "Download,Music", "↓ で戻せる");
+
+  /* 最近使った順 */
+  B2.addFav({ path: "/storage/emulated/0/Movies", name: "Movies" });
+  B2.moveFav("/storage/emulated/0/Movies", -2);
+  assert(B2.favOrder() === "manual", "並べ替えると手動の順になる");
+  B2.setFavOrder("recent");
+  assert(B2.favOrder() === "recent", "最近使った順に切り替えられる");
+  assert(localStorage.getItem("trk_apk_browse_fav_order") === "recent", "並び順も覚える");
+  B2.setFavOrder("manual");
+
+  /* 上限：自動（auto）は押し出されるが、手動（☆）は残る */
+  B2.removeFav("/storage/emulated/0/Music");
+  B2.removeFav("/storage/emulated/0/Movies");
+  for (let i = 0; i < 30; i++) B2.addFav({ path: `/sdcard/auto${i}`, name: `auto${i}` }, { auto: true });
+  assert(B2.favs().length === 24, `お気に入りは 24 件まで: ${B2.favs().length}`);
+  assert(B2.isFav("/storage/emulated/0/Download"), "手動の☆は押し出されない");
+  assert(!B2.isFav("/sdcard/auto0"), "いちばん古い自動ぶんから消える");
+  assert(B2.isFav("/sdcard/auto29"), "新しい自動ぶんは残る");
+
+  /* 自動で覚えるのは「2 回以上開いた場所」だけ（1 回だけでホームが埋まらない） */
+  B2.removeFav("/sdcard/auto29");
+  localStorage.removeItem("trk_apk_browse_visits");
+  B2.favs().filter(f => f.auto).forEach(f => B2.removeFav(f.path));
+  B2.removeFav("/storage/emulated/0/Download", { remember: false });
+  const libFav = globalThis.Capacitor.Plugins.TrkLibrary;
+  libFav.listDir = async ({ path }) => ({ path, name: path.split("/").pop(), dirs: [], files: [] });
+  B2.addFav({ path: "/storage/emulated/0/Download", name: "Download" });   /* 手動の 1 件だけ */
+  await B2.open({ home: false });
+  const openPath = async p => {
+    B2.home();
+    const l = document.getElementById("trkBrowseList");
+    const card = l.children.filter(c => c.dataset && c.dataset.path === p)[0];
+    if (!card) return false;
+    card.children.find(c => String(c.className).includes("trkBrowseHomeOpen")).click();
+    await new Promise(r => setTimeout(r, 0));
+    return true;
+  };
+  void openPath;
+  const openDirect = async p => { await B2.open({ home: false, remember: p, autoFav: true }); };
+  await openDirect("/storage/emulated/0/Download");
+  /* 上の open(remember) は autoFav 対象なので、行を直接開いたのと同じ扱い */
+  const visitsOf = p => JSON.parse(localStorage.getItem("trk_apk_browse_visits") || "{}")[p] || 0;
+  assert(visitsOf("/storage/emulated/0/Download") >= 1, `開いた回数を数える: ${visitsOf("/storage/emulated/0/Download")}`);
+
+  /* 1 回だけ開いた場所は自動では入らない／2 回目で入る */
+  localStorage.removeItem("trk_apk_browse_favs");
+  localStorage.removeItem("trk_apk_browse_visits");
+  localStorage.removeItem("trk_apk_browse_fav_off");
+  delete globalThis.TrkBrowse;
+  (0, eval)(readFileSync(join(root, "apk", "js", "apk-browse.js"), "utf8"));
+  const B2b = globalThis.TrkBrowse;
+  const openOnce = async p => {
+    await B2b.open({ home: false, remember: p });
+    await new Promise(r => setTimeout(r, 0));
+  };
+  await openOnce("/storage/emulated/0/Movies");
+  assert(!B2b.isFav("/storage/emulated/0/Movies"), "1 回開いただけではホームに並べない");
+  await openOnce("/storage/emulated/0/Movies");
+  assert(B2b.isFav("/storage/emulated/0/Movies"), "2 回開くと自動でお気に入りに入る");
+  const autoItem = B2b.favs().find(f => f.path === "/storage/emulated/0/Movies");
+  assert(autoItem && autoItem.auto === true, "自動で入ったものは「自動」と分かる");
+
+  /* 自分で外した場所は、その後いくら開いても自動では戻らない */
+  B2b.removeFav("/storage/emulated/0/Movies");
+  assert(!B2b.isFav("/storage/emulated/0/Movies"), "外せる");
+  await openOnce("/storage/emulated/0/Movies");
+  await openOnce("/storage/emulated/0/Movies");
+  assert(!B2b.isFav("/storage/emulated/0/Movies"), "自分で外した場所は自動で戻さない（お気に入りが信用できる）");
+  /* 手動で☆を押せば戻せる（そしてもう自動ではない） */
+  B2b.addFav({ path: "/storage/emulated/0/Movies", name: "Movies" });
+  assert(B2b.isFav("/storage/emulated/0/Movies"), "☆ を押せば戻せる");
+  B2b.removeFav("/storage/emulated/0/Movies", { remember: false });
+
+  /* ここから先（ホームの見た目）は、また作り直して 24 件そろえる */
+  for (const n of document.querySelectorAll("*")) { if (n.id) { n.textContent = ""; n.hidden = true; n.id = ""; } }
+  localStorage.removeItem("trk_apk_browse_favs");
+  localStorage.removeItem("trk_apk_browse_fav_off");
+  localStorage.removeItem("trk_apk_browse_visits");
+  delete globalThis.TrkBrowse;
+  (0, eval)(readFileSync(join(root, "apk", "js", "apk-browse.js"), "utf8"));
+  const B2c = globalThis.TrkBrowse;
+  B2c.addFav({ path: "/storage/emulated/0/Download", name: "Download" });
+  for (let i = 0; i < 30; i++) B2c.addFav({ path: `/sdcard/auto${i}`, name: `auto${i}` }, { auto: true });
+
+  /* ホーム画面 */
+  const home = await B2c.open({});
+  assert(home === true && B2c.state().path === "", "開くとホームから始まる（お気に入りがあるとき）");
+  const list3 = document.getElementById("trkBrowseList");
+  const heads = list3.children.filter(c => String(c.className).includes("trkBrowseHomeHead"));
+  assert(heads.length >= 2, `ホームに見出しが並ぶ（お気に入り／端末）: ${heads.length}`);
+  const favPaths = new Set(B2c.favs().map(f => f.path));
+  const cards = list3.children.filter(c => String(c.className).includes("trkBrowseHomeCard") && favPaths.has(c.dataset.path));
+  assert(cards.length === 8, `ホームはよく使う 8 件だけ出す（長すぎない）: ${cards.length}`);
+  const more = list3.children.filter(c => String(c.className).includes("trkBrowseHomeMore"));
+  assert(more.length === 1 && /ほか 16 件/.test(more[0].textContent), `残りは「ほか N 件を見る」に畳む: ${more[0] && more[0].textContent}`);
+  const headTools = () => heads[0].children.filter(c => String(c.className).includes("trkBrowseHomeHeadTools"))[0];
+  const orderMini = headTools().children.filter(c => String(c.className).includes("trkBrowseHomeMini"));
+  assert(orderMini.length >= 1, "並び順の切り替えが出る");
+  /* 編集モードで全部＋↑↓が出る */
+  more[0].click();
+  const editCards = list3.children.filter(c => String(c.className).includes("trkBrowseHomeCard") && favPaths.has(c.dataset.path));
+  assert(editCards.length >= 24, `編集モードでは全部出る: ${editCards.length}`);
+  const toolsRow = editCards[0].children.find(c => String(c.className).includes("trkBrowseHomeTools"));
+  assert(!!toolsRow && toolsRow.children.length >= 3, "編集モードで ★ と ↑↓ が出る");
+  /* 編集モードを抜けて、1 枚目から開く */
+  const doneBtn = headTools().children.filter(c => String(c.className).includes("trkBrowseHomeMini"))[1];
+  doneBtn.click();
+  const cards2 = list3.children.filter(c => String(c.className).includes("trkBrowseHomeCard") && favPaths.has(c.dataset.path));
+  assert(cards2.length === 8, "「完了」で元の件数に戻る");
+
+  /* ホームで検索欄に打つと、その場でお気に入りを絞り込める（＋端末から探す行） */
+  B2c.setQuery("auto7");
+  const filt = list3.children.filter(c => String(c.className).includes("trkBrowseHomeCard") && c.dataset.path && c.dataset.path.includes("auto7"));
+  /* auto2 / auto20〜auto24 = 6 件だけ（8 件の上限より少なく、確かに絞られている） */
+  assert(filt.length === 1, `ホームで絞り込める: ${filt.length}`);
+  assert(filt[0].dataset.path === "/sdcard/auto7", "絞り込みに合わないものは出さない");
+  const deskRow = list3.children.filter(c => String(c.className).includes("trkBrowseHomeSearch"));
+  assert(deskRow.length === 1, "絞り込み中は「端末から探す」も出す");
+  B2c.setQuery("");
+  assert(list3.children.filter(c => String(c.className).includes("trkBrowseHomeSearch")).length === 0,
+    "検索語を消すと元のホームに戻る");
+
+  /* カードを押すと、そのフォルダーへ移る（async を待つ） */
+  const firstCard = cards2[0];
+  const firstPath = firstCard.dataset.path;
+  const openBtn = firstCard.children.find(c => String(c.className).includes("trkBrowseHomeOpen"));
+  openBtn.click();
+  await new Promise(r => setTimeout(r, 0));
+  assert(B2c.state().path === firstPath, `カードからフォルダーを開ける: ${B2c.state().path}`);
+  assert(B2c.isOpen(), "開いたあとも画面は出たまま");
+
+  /* ★ ボタンで、いまのフォルダーをお気に入りから外す／戻す */
+  const favBtn = document.getElementById("trkBrowseFavBtn");
+  assert(favBtn && favBtn.textContent === "★", "いまのフォルダーはお気に入り（★）");
+  favBtn.click();
+  assert(!B2c.isFav(firstPath) && favBtn.textContent === "☆", "★ で外せる");
+  favBtn.click();
+  assert(B2c.isFav(firstPath) && favBtn.textContent === "★", "☆ で戻せる");
+
+  /* ← でホームへ戻る（ルート一覧へ飛ばない） */
+  B2c.home();
+  const hCard = document.getElementById("trkBrowseList").children
+    .filter(c => String(c.className).includes("trkBrowseHomeCard") && c.dataset.path)[0];
+  hCard.children.find(c => String(c.className).includes("trkBrowseHomeOpen")).click();
+  await new Promise(r => setTimeout(r, 0));
+  assert(B2c.state().path === hCard.dataset.path, "ホームのカードから開ける");
+  document.getElementById("trkBrowseBack").click();
+  await new Promise(r => setTimeout(r, 0));
+  assert(B2c.state().home === true && B2c.isOpen(), `← でホームへ戻る（閉じない）: ${JSON.stringify(B2c.state())}`);
+
+  /* 戻る：ホームから来たときは、まずホームへ（閉じない） */
+  document.getElementById("trkBrowseHomeBtn").click();
+  assert(B2c.state().path === "" && B2c.isOpen(), "🏠 でホームへ戻れる");
+
+  /* スワイプで削除（左へ 120px） */
+  const card2 = document.getElementById("trkBrowseList").children
+    .filter(c => String(c.className).includes("trkBrowseHomeCard"))[3];
+  const path2 = card2.dataset.path;
+  const open2 = card2.children.find(c => String(c.className).includes("trkBrowseHomeOpen"));
+  const fire = (type, x, y, id) => { for (const fn of (open2.listeners[type] || [])) fn({ pointerId: id || 1, pointerType: "touch", clientX: x, clientY: y }); };
+  fire("pointerdown", 300, 100);
+  fire("pointermove", 280, 102);
+  fire("pointermove", 170, 104);
+  fire("pointerup", 170, 104);
+  assert(!B2c.isFav(path2), `横スワイプでお気に入りから外れる: ${path2}`);
+
+  /* 縦スワイプでは消えない（スクロールを邪魔しない） */
+  const card3 = document.getElementById("trkBrowseList").children
+    .filter(c => String(c.className).includes("trkBrowseHomeCard"))[2];
+  const path3 = card3.dataset.path;
+  const open3 = card3.children.find(c => String(c.className).includes("trkBrowseHomeOpen"));
+  const fire3 = (type, x, y) => { for (const fn of (open3.listeners[type] || [])) fn({ pointerId: 2, pointerType: "touch", clientX: x, clientY: y }); };
+  fire3("pointerdown", 300, 100);
+  fire3("pointermove", 298, 40);
+  fire3("pointerup", 298, 40);
+  assert(B2c.isFav(path3), "縦に動かしたときは消さない（スクロール優先）");
+  B2c.close();
+
+  /* ここから先のテスト（下の階層の検索）は、作り直したまっさらな状態で続ける */
+  for (const n of document.querySelectorAll("*")) {
+    if (!n.id) continue;
+    n.textContent = ""; n.hidden = true; n.id = "";
+  }
+  localStorage.removeItem("trk_apk_browse_favs");
+  delete globalThis.TrkBrowse;
+  (0, eval)(readFileSync(join(root, "apk", "js", "apk-browse.js"), "utf8"));
+  B = globalThis.TrkBrowse;
+
   /* ---- 下の階層まで検索 ---- */
   const deepCalls = [];
   const tree = {
@@ -964,10 +1190,17 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
   lib2.listRoots = async () => ({ allFiles: true, roots: [{ id: "primary", name: "内部メモリ", path: "/0", uri: "u:/0" }] });
   localStorage.removeItem("trk_apk_browse_dir");     /* 「前回のフォルダー」は今回のテストでは使わない */
   B.setQuery("");                              /* 前のテストの検索語を消す（ルート一覧は空に見えないように） */
-  await B.open({});
-  const rows = document.getElementById("trkBrowseList").children.filter(c => c.className.includes("trkBrowseRow"));
+  /* お気に入りがいっぱいだとホームから始まる。このテストは「端末のルート」から始めたい。
+     ホーム経由の「端末」行から内部メモリを開く（利用者と同じ道）。 */
+  await B.open({ home: false });
+  B.home();                                    /* ホーム（お気に入り）から「端末」へ入る＝利用者と同じ道 */
+  document.getElementById("trkBrowseList").children
+    .filter(c => String(c.className).includes("trkBrowseHomeRoots"))[0].click();
+  await new Promise(r => setTimeout(r, 0));
+  const rows = document.getElementById("trkBrowseList").children.filter(c => c.className.includes("trkBrowseRow") && !c.className.includes("HomeRoots"));
   assert(rows.length === 1, `ルート一覧に 1 行（内部メモリ）: ${rows.length}`);
-  rows[0].click();                            /* 内部メモリを開く → 中の一覧（空） */
+  rows[0].click();
+                            /* 内部メモリを開く → 中の一覧（空） */
   await new Promise(r => setTimeout(r, 0));    /* openDir は async（click は待てないので 1 tick 待つ） */
   assert(B.state().path === "/0", "フォルダーを開ける");
 
@@ -1013,6 +1246,7 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
   const running = B.search("無い", { deep: true });
   await new Promise(r => setTimeout(r, 20));
   const beforeCancel = B.deepInfo().scanned;
+  overlay = document.getElementById("trkBrowse");
   const over2 = overlay.children.find(c => c.className.includes("trkBrowseList"));
   for (const c of over2.children) {
     if (c.className.includes("trkBrowseDeepHead")) {
