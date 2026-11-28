@@ -483,6 +483,9 @@
   /* ================= ファイル（遅延＝再生は URL 直行／保存 ON は実体化） ================= */
 
   function keepSharedOn() {
+    /* M2.6b: APK は「💾 端末に残す」を無効化した（永続許可で実体化は不要・レビュー指摘の文言問題も解消）。
+       KEEP_SHARED_DISABLED を false にすれば旧挙動（ON 時は実体化）に戻せる。 */
+    if (KEEP_SHARED_DISABLED) return false;
     try {
       /* core.js はグローバル lexical 実装。読み込み直後ではなく「使われるとき」に読む。 */
       return !!(typeof core !== "undefined" && core.settings && core.settings.libKeepShared);
@@ -627,6 +630,73 @@
     } catch (_) { /* noop：古い WebView では包まない */ }
   }
 
+  /* ================= M2.6b: APK では「💾 端末に残す」を無効化（設定ごと隠す） =================
+   * 決定（2026-11-28・外部レビューの反映）：APK は MANAGE_EXTERNAL_STORAGE ＋ 永続許可で
+   * 常時読めるため、共有曲を端末へ実体化する機能は不要（レビュー指摘の
+   * 「端末に残す」が事実と違う文言の問題も、そもそも設定を出さなければ発生しない）。
+   * 1) core.js より前に prefs（localStorage）の libKeepShared を false へ書き換える
+   *    （注入位置が最初の script より前なので core.js の読むより先に届く＝競合なし）。
+   * 2) core.settings が出たら getter を false に固定（チェックボックス・復元・保存の全経路を塞ぐ）。
+   * 3) 設定画面のチェックボックスとヒントを隠す（#libKeepSharedChk / #libKeepSharedHint）。
+   * 4) keepSharedOn() は常時 false（ブリッジの実体化経路を即時停止）。 */
+  const KEEP_SHARED_DISABLED = true;
+  const KEEP_SHARED_PREFS_KEYS = ["shadow_taiko_preferences_v2", "shadow_taiko_preferences_v1"];
+
+  function forceKeepSharedPrefsOff() {
+    try {
+      if (typeof localStorage === "undefined" || !localStorage) return;
+      for (const key of KEEP_SHARED_PREFS_KEYS) {
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const obj = JSON.parse(raw);
+        if (obj && obj.libKeepShared) { obj.libKeepShared = false; localStorage.setItem(key, JSON.stringify(obj)); }
+      }
+    } catch (_) { /* noop */ }
+  }
+
+  let keepSharedLocked = false;
+  function lockKeepSharedSetting() {
+    if (keepSharedLocked) return;
+    try {
+      if (typeof core === "undefined" || !core || !core.settings) return;
+      Object.defineProperty(core.settings, "libKeepShared", { get: () => false, set: () => {}, configurable: true, enumerable: true });
+      keepSharedLocked = true;
+    } catch (_) { /* noop：settings が再構築されたら次回の呼び出しで再試行 */ }
+  }
+
+  function hideKeepSharedUi() {
+    try {
+      if (typeof document === "undefined" || !document) return;
+      const chk = document.getElementById("libKeepSharedChk");
+      if (chk) {
+        chk.checked = false;
+        chk.disabled = true;
+        const label = chk.closest ? chk.closest("label") : null;
+        if (label) label.style.display = "none"; else chk.style.display = "none";
+      }
+      const hint = document.getElementById("libKeepSharedHint");
+      if (hint) hint.style.display = "none";
+    } catch (_) { /* noop */ }
+  }
+
+  forceKeepSharedPrefsOff();
+  lockKeepSharedSetting();
+  (function pollKeepSharedLock() {
+    let tries = 0;
+    const iv = setInterval(() => {
+      lockKeepSharedSetting();
+      if (keepSharedLocked || ++tries > 250) clearInterval(iv);   /* core.js の読込完了まで待つ（最大約5秒） */
+    }, 20);
+  })();
+  if (typeof document !== "undefined" && document) {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", () => { forceKeepSharedPrefsOff(); lockKeepSharedSetting(); hideKeepSharedUi(); }, { once: true });
+    } else {
+      forceKeepSharedPrefsOff();
+      hideKeepSharedUi();
+    }
+  }
+
   /* ================= URL.createObjectURL / revokeObjectURL のパッチ ================= */
 
   const origCreate = URL.createObjectURL.bind(URL);
@@ -757,6 +827,7 @@
        ブラウザのコンソール（chrome://inspect）で `await TrkNative.selfTest()` と打てば
        「配信が届いているか」をその場で判定できる。 */
     isLazyFile,
+    lockKeepShared: lockKeepSharedSetting,   /* M2.6b: テストから core.settings.libKeepShared を固定できる */
     async selfTest() {
       const out = {
         available,
