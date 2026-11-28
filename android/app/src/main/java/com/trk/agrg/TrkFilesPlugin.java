@@ -36,6 +36,10 @@ import android.util.Base64;
 import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
 import java.io.InputStream;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONArray;
@@ -60,7 +64,10 @@ public class TrkFilesPlugin extends Plugin {
     private static final String PREFS = "trk_files";
     private static final String KEY_FOLDERS = "folders";
     private static final int MAX_DEPTH = 8;
-    private static final int MAX_FILES = 3000;
+    /* M2.6: 3000 は「曲以外も含めた全ファイル」で数えていたため、アルバムごとの cover.jpg・.lrc・.cue が
+       多いフォルダーでは、曲が上流の上限（LIB_MAX=3000曲・走査 6000件）より手前で打ち切られていた。
+       ゴミ（下の isJunk）は数えず、上限は上流の走査と同じ 6000 件にそろえる。 */
+    private static final int MAX_FILES = 6000;
     private static final int MAX_READ_BYTES = 4_000_000; /* 1回の橋渡し上限（JS は2MB刻み） */
 
     private static volatile ContentResolver sResolver;
@@ -367,6 +374,7 @@ public class TrkFilesPlugin extends Plugin {
         out.put("name", rootName);
         out.put("files", files);
         out.put("skipped", skipped[0]);
+        out.put("truncated", count[0] >= MAX_FILES);
     }
 
     private String documentDisplayName(ContentResolver cr, Uri tree, String docId) {
@@ -382,6 +390,23 @@ public class TrkFilesPlugin extends Plugin {
             }
         } catch (Throwable ignored) {}
         return null;
+    }
+
+    /* M2.6: 端末やPCが勝手に作るファイル・フォルダーは、曲の候補にも「対象外」の件数にも入れない。
+       （. で始まるもの＝.nomedia・._xxx（macOS の AppleDouble）・.thumbnails などは従来どおり除外） */
+    private static final Set<String> JUNK_FILES = new HashSet<>(Arrays.asList(
+        "thumbs.db", "ehthumbs.db", "ehthumbs_vista.db", "desktop.ini", "albumartsmall.jpg"
+    ));
+    private static final Set<String> JUNK_DIRS = new HashSet<>(Arrays.asList(
+        "__macosx", "$recycle.bin", "recycler", "system volume information", "lost.dir", "found.000"
+    ));
+
+    static boolean isJunk(String name, boolean dir) {
+        if (name == null || name.isEmpty() || name.startsWith(".")) return true;
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (dir) return JUNK_DIRS.contains(lower);
+        if (JUNK_FILES.contains(lower)) return true;
+        return lower.startsWith("albumart_{") && lower.endsWith(".jpg");   /* Windows Media Player の隠し画像 */
     }
 
     private void walk(ContentResolver cr, Uri tree, String docId, String relBase, int depth,
@@ -406,12 +431,13 @@ public class TrkFilesPlugin extends Plugin {
                 String name = c.getString(1);
                 String mime = c.getString(2);
                 long size = c.isNull(3) ? -1L : c.getLong(3);
-                if (name == null || name.isEmpty() || name.startsWith(".")) {
+                boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
+                if (isJunk(name, isDir)) {
                     skipped[0]++;
                     continue;
                 }
                 String rel = relBase + "/" + name;
-                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                if (isDir) {
                     walk(cr, tree, id, rel, depth + 1, files, skipped, count);
                 } else {
                     JSONObject o = new JSONObject();
