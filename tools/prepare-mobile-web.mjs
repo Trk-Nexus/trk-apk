@@ -44,6 +44,22 @@ if (fs.existsSync(overlay)) {
   if (count) console.log(`Overlay applied: ${count} top-level entries from apk/`);
 }
 
+/* index.html へ native-bridge の script タグを注入（**staged copy のみ**。上流は触らない）。
+   shared-folders.js より前でなければならない（library.js の canPickDir 判定が load 時の
+   showDirectoryPicker の有無に依存するため）。 */
+const bridgeScript = path.join(destination, "js", "native-bridge.js");
+if (fs.existsSync(bridgeScript)) {
+  const indexPath = path.join(destination, "index.html");
+  let html = fs.readFileSync(indexPath, "utf8");
+  if (!html.includes("js/native-bridge.js")) {
+    const anchor = '<script src="js/shared-folders.js"></script>';
+    if (!html.includes(anchor)) throw new Error("anchor <script src=\"js/shared-folders.js\"> not found in index.html");
+    html = html.replace(anchor, '<script src="js/native-bridge.js"></script>\n' + anchor);
+    fs.writeFileSync(indexPath, html);
+    console.log("Injected js/native-bridge.js before shared-folders.js");
+  }
+}
+
 console.log(`Prepared mobile-web/ (staged from trk@${currentSha(sub)})`);
 function currentSha(dir) {
   try {

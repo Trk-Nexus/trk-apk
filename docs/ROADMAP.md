@@ -57,19 +57,19 @@ trk/tools/prepare-mobile-web.mjs ──► trk/mobile-web/
 `showDirectoryPicker` が使えない（→「今回のみ」ファイル選択に退化）。許可が切れると
 起動ごとに「1回タップ」の確認が返ってくる。
 
-- [ ] **ネイティブブリッジ**（Capacitor プラグイン/Kotlin・`android/` 内）
-  - [ ] 全ファイルアクセス（`MANAGE_EXTERNAL_STORAGE`）の要求と状態確認
-  - [ ] SAF フォルダ選択＋`takePersistableUriPermission`（永続フォルダ許可の代替段）
-  - [ ] 許可状態の保存（SharedPreferences）→ **起動時に無確認でスキャン再開**
-- [ ] **JS アダプタ**（`apk/js/` オーバーレイ）：`window.TrkNative` を検出し、既存の
-      `library.js` のフォルダ共有フローをネイティブ経路へ載せ替える（上流は変更しない）
-- [ ] **技術スパイク（最大の不確実性）**：WebView からローカル音源を読む経路
-  - (a) ネイティブで blob/ArrayBuffer 化して `URL.createObjectURL`
-  - (b) ローカル HTTP サーバ（VLC 風）
-  - (c) `file://` / `content://` を `<audio src>` に直接（WebView の `setAllowFileAccess` 等を検証）
-  - **選定基準**：大容量ファイルのシーク・メモリ・オフライン性
-- [ ] `docs/PERMISSIONS.md` の各項目を実装と突き合わせる／`privacy.html` の権限節を更新
-- [ ] 起動→曲再生→終了→再起動の一連で**確認ダイアログが再出しないこと**を実機確認
+- [x] **ネイティブブリッジ**（Capacitor プラグイン/Java・`android/` 内）＝ `TrkFilesPlugin`
+  - [x] 全ファイルアクセス（`MANAGE_EXTERNAL_STORAGE`）の要求と状態確認
+  - [x] SAF フォルダ選択＋`takePersistableUriPermission`（永続フォルダ許可）
+  - [x] 走査（深さ8・3000件・上流と同じ `rel` 規約）＋ブリッジ読み取り（2MB 刻み）
+- [x] **JS アダプタ**（`apk/js/native-bridge.js` オーバーレイ＋script 注入）：
+      `showDirectoryPicker` をネイティブ実装で定義、`URL.createObjectURL` パッチ、
+      IndexedDB 復元後も動くマーカー方式（上流は変更しない）
+- [x] **技術スパイク**：同オリジン `/trk-file` 配信（`Bridge.setWebViewClient` 継承・Range 対応）を採用
+      → 経路と理由は [`M2-BRIDGE.md`](M2-BRIDGE.md)
+- [x] `docs/PERMISSIONS.md` と実装の突き合わせ（本リポジトリ側）
+- [ ] 実機確認：起動→共有タップ1回→終了→再起動で**確認ゼロ**（[Issue #2](https://github.com/Trk-Nexus/trk-apk/issues/2)）
+- [ ] `privacy.html` の権限節を更新（上流リポジトリ側の作業）
+- [ ] M2-2：全ファイルアクセス許可時のに「ピッカー無し自動ルート」（VLC 風）
 
 **完了の定義**：インストール初回に許可を1回だけ受けたら、以降の起動は無確認で曲が読める。
 
