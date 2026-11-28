@@ -1,0 +1,464 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package com.trk.agrg;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.DocumentsContract;
+import android.provider.Settings;
+
+import androidx.activity.result.ActivityResult;
+import androidx.core.content.ContextCompat;
+
+import com.getcapacitor.Bridge;
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Logger;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+
+import android.content.res.AssetFileDescriptor;
+import android.util.Base64;
+
+import java.io.ByteArrayOutputStream;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * trk-apk ネイティブファイルブリッジ（M2）。
+ *
+ * - 権限：全ファイルアクセス（サイドロード段）・通知（初回1回）。再起動しても聞き直さない
+ * - SAF：フォルダ選択1回 → takePersistableUriPermission で永続化（以降起動時無確認）
+ * - 走査：DocumentsContract でツリーを列挙（JS 側の walk と同じ規約で rel を返す）
+ * - 再生：/trk-file 配信（TrkFileServer）経由の URL を JS が組み立てる
+ *
+ * 権限の一覧は docs/PERMISSIONS.md が正本。
+ */
+@CapacitorPlugin(
+    name = "TrkFiles",
+    permissions = @Permission(strings = { Manifest.permission.POST_NOTIFICATIONS }, alias = "notifications")
+)
+public class TrkFilesPlugin extends Plugin {
+
+    private static final String PREFS = "trk_files";
+    private static final String KEY_FOLDERS = "folders";
+    private static final int MAX_DEPTH = 8;
+    private static final int MAX_FILES = 3000;
+    private static final int MAX_READ_BYTES = 4_000_000; /* 1回の橋渡し上限（JS は2MB刻み） */
+
+    private static volatile ContentResolver sResolver;
+
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+
+    static AssetFileDescriptor openAsset(Uri uri) {
+        ContentResolver cr = sResolver;
+        if (cr == null) return null;
+        try {
+            return cr.openAssetFileDescriptor(uri, "r");
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    @Override
+    public void load() {
+        try {
+            sResolver = getContext().getContentResolver();
+            Bridge bridge = getBridge();
+            if (bridge != null) {
+                bridge.setWebViewClient(new TrkFileWebViewClient(bridge));
+                Logger.info("TrkFiles: local file server installed");
+            }
+        } catch (Throwable t) {
+            Logger.warn("TrkFiles: load failed: " + t.getMessage());
+        }
+    }
+
+    /* ---------------- 全ファイルアクセス（サイドロード段） ---------------- */
+
+    @PluginMethod
+    public void checkAllFilesAccess(PluginCall call) {
+        JSObject ret = new JSObject();
+        boolean supported = Build.VERSION.SDK_INT >= 30;
+        ret.put("supported", supported);
+        ret.put("granted", supported && Environment.isExternalStorageManager());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void requestAllFilesAccess(PluginCall call) {
+        if (Build.VERSION.SDK_INT < 30) {
+            JSObject ret = new JSObject();
+            ret.put("supported", false);
+            ret.put("granted", false);
+            ret.put("requested", false);
+            call.resolve(ret);
+            return;
+        }
+        try {
+            Intent intent = new Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:" + getContext().getPackageName())
+            );
+            getActivity().startActivity(intent);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            try {
+                getActivity().startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+            } catch (Exception e2) {
+                call.reject("could not open all-files access settings: " + e2.getMessage());
+                return;
+            }
+        }
+        JSObject ret = new JSObject();
+        ret.put("supported", true);
+        ret.put("requested", true);
+        call.resolve(ret); /* 戻ってきたら JS が checkAllFilesAccess で黙って再確認 */
+    }
+
+    /* ---------------- 通知（M3 で使う。初回1回だけ） ---------------- */
+
+    private boolean notificationsGranted() {
+        if (Build.VERSION.SDK_INT < 33) return true;
+        return ContextCompat.checkSelfPermission(getContext(), Manifest.permission.POST_NOTIFICATIONS)
+            == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @PluginMethod
+    public void checkNotificationPermission(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("supported", Build.VERSION.SDK_INT >= 33);
+        ret.put("granted", notificationsGranted());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void requestNotificationPermission(PluginCall call) {
+        if (notificationsGranted()) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
+        }
+        requestPermissionForAlias("notifications", call, "onNotificationPermissionResult");
+    }
+
+    @PermissionCallback
+    private void onNotificationPermissionResult(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("granted", notificationsGranted());
+        call.resolve(ret);
+    }
+
+    /* ---------------- SAF：フォルダ選択と永続化 ---------------- */
+
+    @PluginMethod
+    public void pickFolder(PluginCall call) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            startActivityForResult(call, intent, "onFolderPicked");
+        } catch (Exception e) {
+            call.reject("folder picker failed: " + e.getMessage());
+        }
+    }
+
+    @ActivityCallback
+    private void onFolderPicked(PluginCall call, ActivityResult result) {
+        Intent data = result.getData();
+        Uri uri = data != null ? data.getData() : null;
+        JSObject ret = new JSObject();
+        if (result.getResultCode() != Activity.RESULT_OK || uri == null) {
+            ret.put("canceled", true);
+            call.resolve(ret);
+            return;
+        }
+        try {
+            getContext().getContentResolver().takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+            );
+        } catch (SecurityException e) {
+            Logger.warn("TrkFiles: persistable grant unavailable: " + e.getMessage());
+        }
+        String name = treeDisplayName(uri);
+        saveFolder(uri, name);
+        ret.put("canceled", false);
+        ret.put("uri", uri.toString());
+        ret.put("name", name);
+        call.resolve(ret);
+    }
+
+    private String treeDisplayName(Uri treeUri) {
+        try {
+            String docId = DocumentsContract.getTreeDocumentId(treeUri);
+            Uri doc = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+            Cursor c = getContext().getContentResolver().query(
+                doc, new String[] { DocumentsContract.Document.COLUMN_DISPLAY_NAME }, null, null, null
+            );
+            if (c != null) {
+                try {
+                    if (c.moveToFirst()) {
+                        String n = c.getString(0);
+                        if (n != null && !n.isEmpty()) return n;
+                    }
+                } finally {
+                    c.close();
+                }
+            }
+        } catch (Throwable ignored) {}
+        String last = treeUri.getLastPathSegment();
+        if (last != null && last.contains(":")) last = last.substring(last.indexOf(':') + 1);
+        return (last == null || last.isEmpty()) ? "Folder" : last;
+    }
+
+    private JSONArray loadFolderPrefs() {
+        try {
+            String raw = getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_FOLDERS, "[]");
+            return new JSONArray(raw);
+        } catch (Throwable t) {
+            return new JSONArray();
+        }
+    }
+
+    private void writeFolderPrefs(JSONArray arr) {
+        getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_FOLDERS, arr.toString()).apply();
+    }
+
+    private void saveFolder(Uri uri, String name) {
+        JSONArray arr = loadFolderPrefs();
+        String uriStr = uri.toString();
+        try {
+            for (int i = 0; i < arr.length(); i++) {
+                if (uriStr.equals(arr.getJSONObject(i).optString("uri"))) return; /* 既に登録済み */
+            }
+            JSONObject o = new JSONObject();
+            o.put("uri", uriStr);
+            o.put("name", name);
+            o.put("addedAt", System.currentTimeMillis());
+            arr.put(o);
+            writeFolderPrefs(arr);
+        } catch (Throwable t) {
+            Logger.warn("TrkFiles: saveFolder failed: " + t.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void getFolders(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("folders", loadFolderPrefs()); /* JSONArray をそのまま（JSArray コンストラクタの型依存を避ける） */
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void removeFolder(PluginCall call) {
+        String uriStr = call.getString("uri");
+        if (uriStr == null) {
+            call.reject("uri required");
+            return;
+        }
+        JSONArray arr = loadFolderPrefs();
+        JSONArray next = new JSONArray();
+        try {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.getJSONObject(i);
+                if (uriStr.equals(o.optString("uri"))) {
+                    try {
+                        getContext().getContentResolver().releasePersistableUriPermission(
+                            Uri.parse(uriStr), Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        );
+                    } catch (Throwable ignored) {}
+                } else {
+                    next.put(o);
+                }
+            }
+        } catch (Throwable ignored) {}
+        writeFolderPrefs(next);
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    /* ---------------- ツリー走査（JS の walk と同じ規約） ---------------- */
+
+    @PluginMethod
+    public void scanFolder(PluginCall call) {
+        String uriStr = call.getString("uri");
+        if (uriStr == null) {
+            call.reject("uri required");
+            return;
+        }
+        final Uri treeUri = Uri.parse(uriStr);
+        io.execute(() -> {
+            try {
+                JSObject out = new JSObject();
+                scanTree(treeUri, out);
+                call.resolve(out);
+            } catch (Throwable t) {
+                call.reject("scan failed: " + t.getMessage());
+            }
+        });
+    }
+
+    private void scanTree(Uri treeUri, JSObject out) throws Exception {
+        ContentResolver cr = getContext().getContentResolver();
+        String treeDocId = DocumentsContract.getTreeDocumentId(treeUri);
+        String rootName = documentDisplayName(cr, treeUri, treeDocId);
+        if (rootName == null || rootName.isEmpty()) rootName = "Folder";
+        JSArray files = new JSArray();
+        int[] skipped = { 0 };
+        int[] count = { 0 };
+        walk(cr, treeUri, treeDocId, rootName, 0, files, skipped, count);
+        out.put("name", rootName);
+        out.put("files", files);
+        out.put("skipped", skipped[0]);
+    }
+
+    private String documentDisplayName(ContentResolver cr, Uri tree, String docId) {
+        try {
+            Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, docId);
+            Cursor c = cr.query(doc, new String[] { DocumentsContract.Document.COLUMN_DISPLAY_NAME }, null, null, null);
+            if (c != null) {
+                try {
+                    if (c.moveToFirst()) return c.getString(0);
+                } finally {
+                    c.close();
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private void walk(ContentResolver cr, Uri tree, String docId, String relBase, int depth,
+                      JSArray files, int[] skipped, int[] count) {
+        if (depth > MAX_DEPTH || count[0] >= MAX_FILES) return;
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId);
+        Cursor c = null;
+        try {
+            c = cr.query(
+                children,
+                new String[] {
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE
+                },
+                null, null, null
+            );
+            if (c == null) return;
+            while (c.moveToNext() && count[0] < MAX_FILES) {
+                String id = c.getString(0);
+                String name = c.getString(1);
+                String mime = c.getString(2);
+                long size = c.isNull(3) ? -1L : c.getLong(3);
+                if (name == null || name.isEmpty() || name.startsWith(".")) {
+                    skipped[0]++;
+                    continue;
+                }
+                String rel = relBase + "/" + name;
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    walk(cr, tree, id, rel, depth + 1, files, skipped, count);
+                } else {
+                    JSONObject o = new JSONObject();
+                    o.put("rel", rel);
+                    o.put("name", name);
+                    o.put("size", size);
+                    o.put("mime", mime == null ? "" : mime);
+                    o.put("uri", DocumentsContract.buildDocumentUriUsingTree(tree, id).toString());
+                    files.put(o);
+                    count[0]++;
+                }
+            }
+        } catch (Throwable t) {
+            /* 途中で権限が切れたら今の分まで返す */
+            Logger.warn("TrkFiles: walk stopped: " + t.getMessage());
+        } finally {
+            if (c != null) c.close();
+        }
+    }
+
+    /* ---------------- ファイル読み取り（譜面・歌詞・画像など小物用） ---------------- */
+
+    @PluginMethod
+    public void readFile(PluginCall call) {
+        String uriStr = call.getString("uri");
+        if (uriStr == null) {
+            call.reject("uri required");
+            return;
+        }
+        long offset = call.getLong("offset", 0L);
+        int length = call.getInt("length", MAX_READ_BYTES);
+        if (length <= 0 || length > MAX_READ_BYTES) length = MAX_READ_BYTES;
+        final long off = Math.max(0, offset);
+        final int len = length;
+        final Uri uri = Uri.parse(uriStr);
+        io.execute(() -> {
+            InputStream in = null;
+            try {
+                String scheme = uri.getScheme();
+                if ("content".equals(scheme)) {
+                    AssetFileDescriptor afd = openAsset(uri);
+                    if (afd == null) {
+                        call.reject("cannot open: " + uriStr);
+                        return;
+                    }
+                    in = afd.createInputStream();
+                } else if ("file".equals(scheme)) {
+                    in = new FileInputStream(uri.getPath());
+                } else {
+                    call.reject("unsupported scheme");
+                    return;
+                }
+                long skip = off;
+                while (skip > 0) {
+                    long s = in.skip(skip);
+                    if (s <= 0) {
+                        if (in.read() < 0) break;
+                        skip--;
+                    } else skip -= s;
+                }
+                ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.min(len, 8192));
+                byte[] buf = new byte[8192];
+                int remaining = len;
+                boolean eof = false;
+                while (remaining > 0) {
+                    int n = in.read(buf, 0, Math.min(buf.length, remaining));
+                    if (n < 0) {
+                        eof = true;
+                        break;
+                    }
+                    bos.write(buf, 0, n);
+                    remaining -= n;
+                }
+                JSObject ret = new JSObject();
+                ret.put("data", Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP));
+                ret.put("eof", eof);
+                ret.put("read", bos.size());
+                call.resolve(ret);
+            } catch (Throwable t) {
+                call.reject("read failed: " + t.getMessage());
+            } finally {
+                try {
+                    if (in != null) in.close();
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
+}
