@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* 森 — 緑。長く見ていても疲れにくい */
+#trkBrowse[data-skin="forest"] {
+  --trk-browse-bg: linear-gradient(170deg, #12241c, #080f0c 70%);
+  --trk-browse-fg: #e9f7ee;
+  --trk-browse-muted: #8bb29c;
+  --trk-browse-accent: #68e0a1;
+  --trk-browse-row: rgba(104, 224, 161, .07);
+  --trk-browse-row-active: rgba(104, 224, 161, .2);
+  --trk-browse-line: rgba(104, 224, 161, .15);
+  --trk-browse-radius: 10px;
+}
+#trkBrowse[data-skin="forest"] .trkBrowseAdd { color: #06180f; }

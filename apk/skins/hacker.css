@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* ハッカー — 等幅・走査線・角なし。端末っぽさ優先 */
+#trkBrowse[data-skin="hacker"] {
+  --trk-browse-bg: repeating-linear-gradient(0deg, #0b0f0b, #0b0f0b 3px, #0d120d 3px, #0d120d 4px);
+  --trk-browse-fg: #c8ffc8;
+  --trk-browse-muted: #5fa45f;
+  --trk-browse-accent: #9dff4a;
+  --trk-browse-row: rgba(157, 255, 74, .05);
+  --trk-browse-row-active: rgba(157, 255, 74, .16);
+  --trk-browse-line: rgba(157, 255, 74, .22);
+  --trk-browse-radius: 0px;
+  --trk-browse-font: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+#trkBrowse[data-skin="hacker"] .trkBrowseRow { border-color: transparent; }
+#trkBrowse[data-skin="hacker"] .trkBrowseTitle::before { content: "> "; }
+#trkBrowse[data-skin="hacker"] .trkBrowseRow:active { border-color: var(--trk-browse-accent); }

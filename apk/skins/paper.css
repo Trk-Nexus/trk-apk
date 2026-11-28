@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* 紙 — 明るいところでも見やすい（白背景・こげ茶の文字） */
+#trkBrowse[data-skin="paper"] {
+  --trk-browse-bg: linear-gradient(180deg, #fbf7ee, #efe7d8);
+  --trk-browse-fg: #2a2620;
+  --trk-browse-muted: #7a6f5d;
+  --trk-browse-accent: #b4762a;
+  --trk-browse-row: rgba(0, 0, 0, .035);
+  --trk-browse-row-active: rgba(180, 118, 42, .16);
+  --trk-browse-line: rgba(0, 0, 0, .1);
+  --trk-browse-radius: 8px;
+}
+#trkBrowse[data-skin="paper"] .trkBrowseAdd { color: #fff8ec; }

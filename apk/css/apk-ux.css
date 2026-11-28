@@ -1,0 +1,321 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* ============================================================================
+   trk-apk の画面まわり（2026-11-28・apk/js/apk-ux.js と対）
+   - 全ファイルのブラウズ（VLC の「内部メモリ」相当）
+   - 動画の全画面で縦型でも「戻る」が見えるようにする
+   ============================================================================ */
+
+/* ---------- 全ファイルのブラウズ ---------- */
+
+body.trkBrowseOpen { overflow: hidden; overscroll-behavior: none; }
+
+.trkBrowseOverlay[hidden] { display: none !important; }
+.trkBrowseOverlay {
+  position: fixed; inset: 0; z-index: 59000; display: flex; flex-direction: column;
+  /* スキンを差し替えられるよう、色はすべて変数で持つ（既定は trk の夜の色） */
+  --trk-browse-bg: linear-gradient(160deg, #12161f, #0a0d14 62%);
+  --trk-browse-fg: #eef3f8;
+  --trk-browse-muted: #93a2b4;
+  --trk-browse-accent: #ffd166;
+  --trk-browse-row: rgba(255, 255, 255, .045);
+  --trk-browse-row-active: rgba(255, 209, 102, .18);
+  --trk-browse-line: rgba(255, 255, 255, .09);
+  background: var(--trk-browse-bg);
+  color: var(--trk-browse-fg);
+  padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+           max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  font-size: 15px;
+}
+
+.trkBrowseHead { display: flex; align-items: center; gap: 10px; padding: 6px 6px 4px; }
+.trkBrowseHead strong { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px; }
+.trkBrowseBack, .trkBrowseClose {
+  flex: none; min-width: 44px; min-height: 44px; border-radius: 12px; font-size: 18px; font-weight: 800;
+  background: var(--trk-browse-row); color: var(--trk-browse-fg);
+  border: 1px solid var(--trk-browse-line); cursor: pointer;
+}
+.trkBrowseBack:active, .trkBrowseClose:active { background: var(--trk-browse-row-active); }
+
+.trkBrowsePath {
+  padding: 2px 8px 8px; color: var(--trk-browse-muted); font-size: 12px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
+}
+
+.trkBrowseList { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+
+.trkBrowseRow {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  min-height: 52px; padding: 10px 12px; margin: 0 0 4px;
+  background: var(--trk-browse-row); color: var(--trk-browse-fg);
+  border: 1px solid transparent; border-radius: 12px;
+  text-align: left; font: inherit; cursor: pointer;
+}
+.trkBrowseRow:active { background: var(--trk-browse-row-active); border-color: var(--trk-browse-accent); }
+.trkBrowseIcon { flex: none; width: 26px; text-align: center; font-size: 19px; }
+.trkBrowseName { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trkBrowseMeta { flex: none; color: var(--trk-browse-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.trkBrowseNote { padding: 14px 12px; color: var(--trk-browse-muted); font-size: 13px; line-height: 1.5; }
+
+.trkBrowseFoot { flex: none; padding: 8px 6px 2px; border-top: 1px solid var(--trk-browse-line); }
+.trkBrowseAdd {
+  width: 100%; min-height: 48px; border-radius: 12px; font: inherit; font-weight: 800; cursor: pointer;
+  background: var(--trk-browse-accent); color: #19130b; border: 1px solid var(--trk-browse-accent);
+}
+
+/* 横向き（全画面の動画のあとなど）では 1 行を低くして、たくさん見えるようにする */
+@media (orientation: landscape) {
+  .trkBrowseRow { min-height: 44px; padding: 7px 12px; }
+  .trkBrowseHead strong { font-size: 15px; }
+}
+
+/* ---------- 検索・並べ替え・絞り込み・選択・見た目（M3.6） ---------- */
+
+.trkBrowseTools { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 0 6px 6px; }
+
+.trkBrowseSearch { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 10px;
+  border: 1px solid var(--trk-browse-line); border-radius: 12px; background: var(--trk-browse-row); }
+.trkBrowseSearchIcon { flex: none; font-size: 14px; opacity: .8; }
+.trkBrowseSearchInput { flex: 1 1 auto; min-width: 0; height: 42px; border: 0; outline: 0; background: transparent;
+  color: var(--trk-browse-fg); font: inherit; font-size: 15px; }
+.trkBrowseSearchInput::placeholder { color: var(--trk-browse-muted); }
+.trkBrowseSearchInput::-webkit-search-cancel-button { display: none; }
+.trkBrowseSearchClear { flex: none; min-width: 32px; min-height: 32px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--trk-browse-muted); font-size: 15px; cursor: pointer; }
+.trkBrowseSearchClear:active { background: var(--trk-browse-row-active); color: var(--trk-browse-fg); }
+
+/* 横に流れるチップ（並べ替え・種類・見た目）。指で横スワイプできる */
+.trkBrowseChips { display: flex; gap: 6px; overflow-x: auto; overflow-y: hidden; padding-bottom: 2px;
+  scrollbar-width: none; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
+.trkBrowseChips::-webkit-scrollbar { display: none; }
+.trkBrowseSeg { display: flex; gap: 6px; flex: none; }
+.trkBrowseSeg > button { flex: none; min-height: 38px; padding: 6px 12px; border-radius: 999px; cursor: pointer;
+  font: inherit; font-size: 13px; font-weight: 700; white-space: nowrap;
+  color: var(--trk-browse-fg); background: var(--trk-browse-row);
+  border: 1px solid var(--trk-browse-line); }
+.trkBrowseSeg > button.selected { color: var(--trk-browse-accent); border-color: var(--trk-browse-accent);
+  background: var(--trk-browse-row-active); }
+.trkBrowseDirBtn { min-width: 42px; font-size: 15px; }
+.trkBrowseSkinLabel { flex: none; align-self: center; color: var(--trk-browse-muted); font-size: 12px; font-weight: 700; }
+
+/* 一覧 */
+.trkBrowseRow.selected { border-color: var(--trk-browse-accent); background: var(--trk-browse-row-active); }
+.trkBrowseCheck { flex: none; min-width: 26px; text-align: center; font-size: 17px; color: var(--trk-browse-accent); }
+.trkBrowseRow[data-kind="audio"] .trkBrowseIcon,
+.trkBrowseRow[data-kind="video"] .trkBrowseIcon,
+.trkBrowseRow[data-kind="dir"] .trkBrowseIcon { filter: none; }
+.trkBrowseStatus { flex: none; min-height: 16px; padding: 0 8px 2px; color: var(--trk-browse-muted); font-size: 11px; }
+
+/* 操作（選択・まとめて読み込み） */
+.trkBrowseFootRow { display: flex; gap: 8px; margin-bottom: 8px; }
+.trkBrowseSelect, .trkBrowseLoadSel {
+  flex: 1 1 auto; min-height: 44px; border-radius: 12px; font: inherit; font-weight: 800; cursor: pointer;
+  color: var(--trk-browse-fg); background: var(--trk-browse-row); border: 1px solid var(--trk-browse-line);
+}
+.trkBrowseSelect.selected { color: var(--trk-browse-accent); border-color: var(--trk-browse-accent);
+  background: var(--trk-browse-row-active); }
+.trkBrowseLoadSel { flex: 1.4 1 auto; color: #19130b; background: var(--trk-browse-accent); border-color: var(--trk-browse-accent); }
+.trkBrowseLoadSel[disabled] { opacity: .45; cursor: default; }
+.trkBrowseLoadSel[hidden] { display: none !important; }
+.trkBrowseSkinRow { padding: 6px 6px 0; }
+
+/* 角の丸み・書体はスキンごとの変数に従う */
+.trkBrowseRow { border-radius: var(--trk-browse-radius, 12px); }
+.trkBrowseOverlay { font-family: var(--trk-browse-font, inherit); }
+.trkBrowseFoot, .trkBrowseSearch, .trkBrowseAdd { border-radius: var(--trk-browse-radius, 12px); }
+.trkBrowseBack, .trkBrowseClose { border-radius: var(--trk-browse-radius, 12px); }
+
+/* ---------- 設定（APK）の行 ---------- */
+.trkApkRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.trkApkRowLabel { flex: 0 0 auto; min-width: 10em; color: var(--ui-muted); font-size: 12px; }
+#trkApkUxBox .seg { display: flex; flex-wrap: wrap; gap: 6px; }
+#trkApkUxBox .seg > button { min-height: 40px; }
+#trkApkUxBox h3 { margin: 14px 0 6px; font-size: 14px; letter-spacing: .04em; }
+
+/* ---------- 動画の全画面（縦型）で「戻る」を見えるようにする ----------
+   上流の全画面は、縦型だと上・下のバーが画面の外へ出ることがある（ノッチ・ジェスチャーバー）。
+   バーの位置を safe-area の内側へ寄せ、✕ を常に押せる最小の大きさを確保する。
+   ※ 上流の CSS は書き換えず、ここで上書きするだけ。 */
+
+/* 全画面は position:fixed。ここに padding を足すと中身（映像・バー）がずれるので足さない。
+   safe-area は中身（上・下のバー）側でずらす。 */
+#videoMaxView[hidden] { display: none !important; }
+.videoMaxTop { top: 0; padding-top: calc(8px + env(safe-area-inset-top)); }
+.videoMaxBottom { bottom: 0; padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+
+/* 縦型の画面では、閉じる（✕）を大きく・右上の確実な位置に置く。
+   上流は「✕ 閉じる」を出しているが、狭いと文字が折れて押しにくいので最小 44px を保証する。 */
+@media (orientation: portrait) {
+  .videoMaxTop { flex-wrap: wrap; row-gap: 6px; }
+  .videoMaxTools { flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+  .videoMaxTools > .videoMaxBtn { min-width: 44px; min-height: 44px; padding: 8px 12px; }
+  .videoMaxTitle { flex: 1 1 100%; }
+}
+
+/* 曲一覧の「＋」の並びに足す入口（上流のボタンと同じ見た目に寄せる） */
+.trkBrowseLibBtn {
+  font: inherit; font-weight: 700; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 40px; padding: 8px 12px; border-radius: 10px;
+  color: var(--ui-text, #eef3f8);
+  background: rgba(255, 255, 255, .06);
+  border: 1px dashed rgba(255, 209, 102, .55);
+}
+.trkBrowseLibBtn:active { background: rgba(255, 209, 102, .2); }
+
+/* ---------- プレイヤー（メディアプレーヤーモード）を縦型で崩さない ----------
+   上流の mobile 指定（height:100dvh ＋ mediaDisplay 104px ＋ mediaOptions 2列）だと、
+   縦型では「一覧」や「閉じる」が画面の外へ出る。APK 側では
+   ・ダイアログは flex の縦並びのまま、頭（ヘッダー）と操作は固定
+   ・中身（一覧・オプション）だけがスクロール
+   にして、どの高さでも ✕ と再生ボタンに触れるようにする。
+   ※ Android はキーボードで画面が縮む（dvh が実寸より大きいまま）ことがあるため、% と dvh の両方で抑える。 */
+@media (max-width: 680px) {
+  .mediaDialog {
+    display: flex; flex-direction: column;
+    height: 100dvh; max-height: 100dvh; min-height: 0; overflow: hidden;
+  }
+  .mediaHeader { flex: 0 0 auto; }
+  .mediaDisplay { flex: 0 0 auto; min-height: 84px; }
+  .mediaControls { flex: 0 0 auto; }
+  .mediaProgressRow { flex: 0 0 auto; }
+  /* 頭の下の中身は 1 か所でスクロールする（オプションの 2 列もその中） */
+  .mediaQueuePanel { flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto; overscroll-behavior: contain; margin-bottom: 0; }
+  .mediaQueueList { overflow: visible; max-height: none; }
+  .mediaFooter { flex: 0 0 auto; }
+  .mediaOptions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+/* 横向きの矮い画面（全画面の動画のあと）では、見出しを 1 行に詰める */
+@media (orientation: landscape) and (max-height: 480px) {
+  .mediaDisplay { min-height: 64px; padding: 8px 12px; }
+  .mediaControls { padding: 6px 10px 2px; }
+  .mediaQueuePanel { min-height: 90px; }
+}
+
+/* 🎨 見た目の開閉ボタン（一覧を圧迫しないよう、スキンは畳んでおく） */
+.trkBrowseSkinToggle { align-self: flex-start; }
+.trkBrowseSkinRow[hidden] { display: none !important; }
+
+/* ---------- 🔽 下の階層まで検索・🕘 検索履歴（M3.7） ---------- */
+.trkBrowseDeepBtn { flex: none; min-height: 34px; padding: 4px 10px; border-radius: 999px; cursor: pointer;
+  font: inherit; font-size: 12px; font-weight: 800; white-space: nowrap;
+  color: var(--trk-browse-muted); background: transparent;
+  border: 1px dashed var(--trk-browse-line); }
+.trkBrowseDeepBtn.selected { color: var(--trk-browse-accent); border-color: var(--trk-browse-accent);
+  border-style: solid; background: var(--trk-browse-row-active); }
+
+.trkBrowseHistory { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px;
+  border: 1px solid var(--trk-browse-line); border-radius: var(--trk-browse-radius, 12px);
+  background: var(--trk-browse-row); }
+.trkBrowseHistory[hidden] { display: none !important; }
+.trkBrowseHistoryHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px 4px; }
+.trkBrowseHistoryTitle { color: var(--trk-browse-muted); font-size: 11px; font-weight: 800; letter-spacing: .04em; }
+.trkBrowseHistoryClear { min-height: 28px; padding: 2px 10px; border-radius: 8px; cursor: pointer;
+  font: inherit; font-size: 11px; font-weight: 700; color: var(--trk-browse-muted);
+  background: transparent; border: 1px solid var(--trk-browse-line); }
+.trkBrowseHistoryRow { display: flex; align-items: stretch; gap: 4px; }
+.trkBrowseHistoryItem { flex: 1 1 auto; min-width: 0; min-height: 38px; padding: 6px 10px; border-radius: 8px;
+  text-align: left; font: inherit; font-size: 14px; color: var(--trk-browse-fg);
+  background: transparent; border: 1px solid transparent; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trkBrowseHistoryItem:active { background: var(--trk-browse-row-active); border-color: var(--trk-browse-accent); }
+.trkBrowseHistoryDel { flex: none; min-width: 36px; border-radius: 8px; cursor: pointer;
+  font: inherit; font-size: 12px; color: var(--trk-browse-muted);
+  background: transparent; border: 1px solid transparent; }
+.trkBrowseHistoryDel:active { background: var(--trk-browse-row-active); color: var(--trk-browse-fg); }
+
+/* 下の階層の結果の見出し */
+.trkBrowseDeepHead { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  position: sticky; top: 0; z-index: 2; margin: 8px 0 4px; padding: 8px 10px;
+  border-radius: var(--trk-browse-radius, 12px);
+  background: var(--trk-browse-row-active);   /* color-mix は古い WebView で効かないので単色 */
+  border: 1px solid var(--trk-browse-line); backdrop-filter: blur(6px); }
+.trkBrowseDeepTitle { color: var(--trk-browse-accent); font-size: 12px; font-weight: 800; }
+.trkBrowseDeepStop { min-height: 30px; padding: 2px 10px; border-radius: 8px; cursor: pointer;
+  font: inherit; font-size: 12px; font-weight: 700; color: var(--trk-browse-fg);
+  background: var(--trk-browse-row); border: 1px solid var(--trk-browse-line); }
+
+/* ---------- 🎨 アプリ全体のスキン（M3.8） ----------
+   上流の --ui-* を body（:root）で上書きするので、ここで補助的な見た目だけ整える。 */
+#trkSkinAllBox h3 { margin: 14px 0 6px; font-size: 14px; letter-spacing: .04em; }
+#trkSkinAllBox .seg { display: flex; flex-wrap: wrap; gap: 6px; }
+#trkSkinAllBox .seg > button { min-height: 40px; }
+#trkSkinAllBox #trkSkinAllNote { margin: 4px 0 0; font-size: 11px; line-height: 1.5; color: var(--ui-muted); }
+
+/* 全体スキンのとき、上流の背景（黒）をスキンの色に寄せる（--ui-bg が効かない箇所の埋め合わせ） */
+html[data-trk-skin] body { background: var(--ui-bg); }
+html[data-trk-skin] #stage { filter: none; }
+
+/* ---------- 🏠 お気に入りのホーム（M3.9） ----------
+   ねらい：「フォルダーを辿る」より速く、よく開く場所へ着く。
+   ・1 枚が大きく、名前と場所が一目で読める
+   ・いつもの操作（タップで開く）だけ。並べ替え・削除は「編集」に畳む
+   ・8 件までにして、下に「端末」を必ず置く（行き止まりを作らない） */
+.trkBrowseHomeBtn, .trkBrowseFavBtn {
+  flex: none; min-width: 44px; min-height: 44px; border-radius: 12px; cursor: pointer;
+  font: inherit; font-size: 18px; font-weight: 800;
+  color: var(--trk-browse-fg); background: var(--trk-browse-row);
+  border: 1px solid var(--trk-browse-line);
+}
+.trkBrowseHomeBtn:active, .trkBrowseFavBtn:active { transform: scale(.96); }
+.trkBrowseFavBtn { color: var(--trk-browse-muted); }
+.trkBrowseFavBtn.on { color: var(--trk-browse-accent); border-color: var(--trk-browse-accent);
+  background: var(--trk-browse-row-active); }
+.trkBrowseFavBtn[disabled] { opacity: .38; cursor: default; }
+
+.trkBrowseHomeHead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin: 14px 4px 6px; color: var(--trk-browse-muted);
+  font-size: 12px; font-weight: 800; letter-spacing: .06em; }
+.trkBrowseHomeHeadCount { padding: 1px 7px; border-radius: 999px; font-size: 11px;
+  color: var(--trk-browse-fg); background: var(--trk-browse-row-active); }
+.trkBrowseHomeHeadTools { margin-left: auto; display: flex; gap: 6px; }
+.trkBrowseHomeMini { min-height: 32px; padding: 2px 10px; border-radius: 999px; cursor: pointer;
+  font: inherit; font-size: 11px; font-weight: 700; color: var(--trk-browse-muted);
+  background: transparent; border: 1px solid var(--trk-browse-line); }
+.trkBrowseHomeMini.selected { color: var(--trk-browse-accent); border-color: var(--trk-browse-accent);
+  background: var(--trk-browse-row-active); }
+
+.trkBrowseHomeCard { display: flex; align-items: stretch; gap: 6px; margin-bottom: 6px;
+  border-radius: var(--trk-browse-radius, 12px); overflow: hidden;
+  background: var(--trk-browse-row); border: 1px solid var(--trk-browse-line); }
+.trkBrowseHomeCard.removed { opacity: 0; transform: translateX(-40px); transition: all .16s ease-in; }
+.trkBrowseHomeCard.swiping { background: var(--trk-browse-row-active); }
+.trkBrowseHomeCard.editing { border-color: var(--trk-browse-accent); }
+
+.trkBrowseHomeOpen { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 10px;
+  min-height: 60px; padding: 10px 12px; text-align: left; cursor: pointer; font: inherit;
+  color: var(--trk-browse-fg); background: transparent; border: 0;
+  touch-action: pan-y;                       /* 横スワイプは自前、縦はスクロールに譲る */
+  transition: transform .12s ease-out;
+  -webkit-user-select: none; user-select: none; }
+.trkBrowseHomeOpen:active { background: var(--trk-browse-row-active); }
+.trkBrowseHomeIcon { flex: none; width: 26px; text-align: center; font-size: 19px; }
+.trkBrowseHomeText { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.trkBrowseHomeName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 15px; font-weight: 700; line-height: 1.2; }
+.trkBrowseHomePath { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--trk-browse-muted); font-size: 11px; line-height: 1.2;
+  direction: rtl; text-align: left; }   /* 末尾（フォルダー名）が見えるように右から詰める */
+.trkBrowseHomeBadge { flex: none; padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 800;
+  color: var(--trk-browse-muted); border: 1px solid var(--trk-browse-line); }
+.trkBrowseHomeCard.auto { border-style: dashed; }
+
+.trkBrowseHomeMore { width: 100%; min-height: 44px; margin: 2px 0 8px; border-radius: 10px; cursor: pointer;
+  font: inherit; font-size: 13px; font-weight: 700; color: var(--trk-browse-accent);
+  background: transparent; border: 1px dashed var(--trk-browse-line); }
+.trkBrowseHomeMore:active { background: var(--trk-browse-row-active); }
+
+.trkBrowseHomeTools { flex: none; display: flex; align-items: center; gap: 2px; padding-right: 6px; }
+.trkBrowseHomeTool { min-width: 40px; min-height: 44px; border-radius: 9px; cursor: pointer;
+  font: inherit; font-size: 14px; font-weight: 800; color: var(--trk-browse-muted);
+  background: transparent; border: 1px solid transparent; }
+.trkBrowseHomeTool:active { background: var(--trk-browse-row-active); color: var(--trk-browse-fg); }
+.trkBrowseHomeTool[disabled] { opacity: .3; cursor: default; }
+
+.trkBrowseHomeSearch { border-style: dashed; margin-top: 2px; }
+.trkBrowseHomeRoots { border-style: dashed; }
+
+/* 画面が低いとき（横持ち）は、カードを少し詰める */
+@media (max-height: 480px) {
+  .trkBrowseHomeOpen { min-height: 52px; padding: 7px 12px; }
+  .trkBrowseHomeCard { margin-bottom: 4px; }
+}

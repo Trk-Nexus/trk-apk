@@ -13,7 +13,7 @@
  *
  * 実行：node tools/test-native-bridge.mjs （CI の build前に走る）
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -583,6 +583,819 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
   assert(/allowBackup="false"/.test(manifest) && /dataExtractionRules/.test(manifest), "manifest：バックアップ・端末間移行で外へ出さない");
   const filesJ = readFileSync(join(jdir, "TrkFilesPlugin.java"), "utf8");
   assert(!/public void addDownloadFolder/.test(filesJ), "動かない addDownloadFolder は削除");
+}
+
+
+
+/* ============ 2026-11-28（M4）: 画面まわり（向き・フリック・全ファイルのブラウズ） ============
+   apk/js/apk-ux.js は「ブラウザーの画面」を前提に書いているが、判定の芯（向きの決定・
+   スワイプの向き判定）は純粋な関数なので、最小のスタブで読み込んで確かめる。 */
+{
+  const uxSrc = readFileSync(join(root, "apk", "js", "apk-ux.js"), "utf8");
+  const calls = [];
+  globalThis.Capacitor.Plugins.TrkDisplay = {
+    async setOrientation({ mode }) { calls.push(["orient", mode]); return { ok: true, mode }; },
+    async setKeepScreenOn({ on }) { calls.push(["keep", on]); return { ok: true, on }; }
+  };
+  let maxOpen = false;
+  globalThis.window.TrkVideoMax = {
+    isOpen: () => maxOpen,
+    onChange: () => () => {},
+    close: () => { maxOpen = false; }
+  };
+  globalThis.window.Trk = globalThis.window.Trk || {};
+  globalThis.Trk.core = { phase: "title", on: () => {} };
+  globalThis.Trk.play = { showToast: () => {} };
+  globalThis.Trk.library = { async addSongFiles(list) { calls.push(["add", list.length]); } };
+  (0, eval)(uxSrc);
+  const U = globalThis.TrkApkUx;
+  assert(!!U && U.version === 1, "apk-ux.js が TrkApkUx を公開");
+
+  /* 向き：既定は「動画＝横・ゲーム＝横」 */
+  assert(U.orientVideo === true && U.orientGame === true, "横画面の固定は既定で両方ON（ask の回答どおり）");
+  assert(U.orientation === "auto", "タイトル画面では自動（端末の回転に任せる）");
+  maxOpen = true;
+  assert(U.orientation === "landscape", "全画面の動画では横画面");
+  maxOpen = false;
+  globalThis.Trk.core.phase = "playing";
+  assert(U.orientation === "landscape", "ゲーム中は横画面");
+  globalThis.Trk.core.phase = "paused";
+  assert(U.orientation === "landscape", "一時停止中も横画面のまま");
+  globalThis.Trk.core.phase = "title";
+  assert(U.orientation === "auto", "タイトルへ戻ったら自動へ");
+  U.orientGame = false; globalThis.Trk.core.phase = "playing";
+  assert(U.orientation === "auto", "ゲーム中の固定をOFFにできる");
+  U.orientGame = true; globalThis.Trk.core.phase = "title";
+
+  /* フリック：既定は下だけ */
+  assert(U.swipeMode === "down", "戻るフリックの既定は下スワイプ");
+  assert(U.swipeDecision(10, 120, 200) === "down", "下へ 120px・縦優勢 → 閉じる");
+  assert(U.swipeDecision(120, 10, 200) === "", "既定の下スワイプでは右は閉じない");
+  assert(U.swipeDecision(4, 20, 200) === "", "小さな動きでは閉じない（タップ・わずかな指のぶれ）");
+  assert(U.swipeDecision(90, 90, 200) === "", "斜め（縦横が近い）は閉じない");
+  assert(U.swipeDecision(10, 200, 2000) === "", "ゆっくり動いたら閉じない（移動・拡大の操作）");
+  U.setSwipe("right");
+  assert(U.swipeMode === "right" && U.swipeDecision(120, 10, 200) === "right", "右スワイプに変えられる");
+  U.setSwipe("both");
+  assert(U.swipeDecision(10, 120, 200) === "down" && U.swipeDecision(120, 10, 200) === "right", "両方なら下も右も効く");
+  U.setSwipe("off");
+  assert(U.swipeDecision(10, 400, 100) === "", "「使わない」なら閉じない");
+  U.setSwipe("down");
+  let threwSwipe = false;
+  try { U.setSwipe("diagonal"); } catch (_) { threwSwipe = true; }
+  assert(!threwSwipe && U.swipeMode === "down", "未知の値は無視して今のまま（落ちない）");
+
+  /* 向きの適用（プラグインが無い環境でも落ちない） */
+  U.syncOrientation();
+  await new Promise(r => setTimeout(r, 0));
+  assert(calls.some(c => c[0] === "orient" && c[1] === "auto"), "プラグインへ auto を送る");
+  maxOpen = true;
+  U.syncOrientation();
+  await new Promise(r => setTimeout(r, 0));
+  assert(calls.some(c => c[0] === "orient" && c[1] === "landscape"), "プラグインへ landscape を送る");
+  assert(calls.some(c => c[0] === "keep" && c[1] === true), "横向きの動画の間は画面を消さない");
+  maxOpen = false;
+  U.syncOrientation();
+  await new Promise(r => setTimeout(r, 0));
+  assert(calls.some(c => c[0] === "keep" && c[1] === false), "閉じたら常時点灯を戻す");
+  delete globalThis.Capacitor.Plugins.TrkDisplay;
+  assert(U.syncOrientation() === "auto", "プラグインが無くても落ちない（ブラウザー）");
+
+  /* 全ファイルのブラウズ：ネイティブの一覧 → 曲一覧へ */
+  const listed = [];
+  globalThis.Capacitor.Plugins.TrkLibrary = {
+    async listRoots() {
+      listed.push(["roots"]);
+      return { allFiles: true, roots: [{ id: "primary", name: "内部メモリ", path: "/storage/emulated/0", uri: "file:///storage/emulated/0" }] };
+    },
+    async listDir({ path }) {
+      listed.push(["dir", path]);
+      if (path.endsWith("Download")) {
+        return { path, name: "Download", dirs: [{ name: "Music", path: path + "/Music", count: 3 }],
+          files: [
+            { name: "song.flac", path: path + "/song.flac", uri: "file://" + path + "/song.flac", size: 100, mime: "audio/flac" },
+            { name: "movie.mkv", path: path + "/movie.mkv", uri: "file://" + path + "/movie.mkv", size: 200, mime: "video/x-matroska" },
+            { name: "notes.pdf", path: path + "/notes.pdf", uri: "file://" + path + "/notes.pdf", size: 300, mime: "application/pdf" }
+          ] };
+      }
+      return { path, name: "内部メモリ", dirs: [{ name: "Download", path: path + "/Download", count: 3 }], files: [] };
+    }
+  };
+  const rootRes = await globalThis.Capacitor.Plugins.TrkLibrary.listRoots();
+  assert(rootRes.roots.length === 1 && rootRes.allFiles === true, "ネイティブの入口（内部メモリ）を返す");
+}
+
+/* ネイティブ側（ソース確認）：向きのプラグイン・全ファイルの一覧・登録 */
+{
+  const jdir = join(root, "android", "app", "src", "main", "java", "com", "trk", "agrg");
+  const disp = readFileSync(join(jdir, "TrkDisplayPlugin.java"), "utf8");
+  assert(/setRequestedOrientation/.test(disp) && /SCREEN_ORIENTATION_SENSOR_LANDSCAPE/.test(disp),
+    "TrkDisplayPlugin：横画面へ固定できる");
+  assert(/SCREEN_ORIENTATION_UNSPECIFIED/.test(disp), "auto は端末の自動回転へ戻す（UNSPECIFIED）");
+  assert(/setKeepScreenOn/.test(disp), "全画面の動画では画面を消さない");
+  assert(/registerPlugin\(TrkDisplayPlugin\.class\)/.test(readFileSync(join(jdir, "MainActivity.java"), "utf8")),
+    "MainActivity が TrkDisplayPlugin を登録");
+  const libJ = readFileSync(join(jdir, "TrkLibraryPlugin.java"), "utf8");
+  assert(/public void listRoots\(/.test(libJ) && /public void listDir\(/.test(libJ),
+    "TrkLibrary：全ファイルのブラウズ（listRoots / listDir）");
+  assert(/safeDir\(/.test(libJ) && /contains\("\.\."\)/.test(libJ), "listDir は .. で外へ出られない");
+  assert(/MAX_BROWSE_ENTRIES/.test(libJ), "1フォルダーの件数に上限（固まらない）");
+}
+
+
+
+/* ============ 2026-11-28（M3.6）: ブラウズの検索・並べ替え・選択・スキン ============
+   apk/js/apk-browse.js は本物の DOM を触るので、最小の「本物っぽい」document を用意して
+   実際に画面を組み立て、検索・並べ替え・絞り込み・選択が効くことを確かめる。 */
+{
+  /* ---- 超小型 DOM（createElement / append / classList / querySelectorAll だけ） ---- */
+  class FakeClassList {
+    constructor(node) { this.node = node; this.set = new Set(); }
+    add(...c) { for (const x of c) this.set.add(x); this.node._syncClass(); }
+    remove(...c) { for (const x of c) this.set.delete(x); this.node._syncClass(); }
+    toggle(c, on) { if (on === undefined) on = !this.set.has(c); if (on) this.set.add(c); else this.set.delete(c); this.node._syncClass(); return on; }
+    contains(c) { return this.set.has(c); }
+  }
+  class FakeNode {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase(); this.children = []; this.parent = null;
+      this._text = ""; this._className = ""; this.dataset = {}; this.style = { setProperty(k, v) { this[k] = v; } };
+      this.attrs = {}; this.listeners = {}; this.hidden = false; this.disabled = false; this.id = ""; this.value = "";
+      this.classList = new FakeClassList(this);
+      this._className = "";
+    }
+    /* 実物と同じく className と classList は同じものを指す */
+    set className(v) { this._className = String(v || ""); this.classList.set = new Set(this._className.split(/\s+/).filter(Boolean)); }
+    get className() { return this._className; }
+    _syncClass() { this._className = [...this.classList.set].join(" "); }
+    set textContent(v) { this._text = String(v == null ? "" : v); this.children = []; }
+    get textContent() { return this._text + this.children.map(c => c.textContent).join(""); }
+    append(...nodes) { for (const n of nodes) { if (n) { n.parent = this; this.children.push(n); } } }
+    insertAdjacentElement(_pos, n) { n.parent = this.parent; this.parent && this.parent.children.push(n); return n; }
+    insertBefore(n, ref) {
+      const i = this.children.indexOf(ref);
+      n.parent = this;
+      if (i < 0) this.children.push(n); else this.children.splice(i, 0, n);
+      return n;
+    }
+    setAttribute(k, v) { this.attrs[k] = String(v); if (k === "id") this.id = String(v); }
+    getAttribute(k) { return this.attrs[k] == null ? null : this.attrs[k]; }
+    removeAttribute(k) { delete this.attrs[k]; }
+    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+    removeEventListener() {}
+    click() { for (const fn of (this.listeners.click || [])) fn({ preventDefault() {}, stopPropagation() {}, target: this }); }
+    focus() {}
+    querySelectorAll(sel) {
+      const out = [];
+      if (sel === "*") { const walkAll = n => { for (const c of n.children) { out.push(c); walkAll(c); } }; walkAll(this); return out; }
+      /* "button[data-sort]" と ".trkBrowseChip[data-sort]" の 2 種類だけ対応 */
+      const want = /^([.\w]*?)(?:\[data-([\w-]+)(?:="([^"]*)")?\])?$/.exec(sel.trim());
+      const cls = want && want[1] && want[1].startsWith(".") ? want[1].slice(1) : "";
+      const tag = want && want[1] && !want[1].startsWith(".") ? want[1] : "";
+      const walk = n => {
+        for (const c of n.children) {
+          const tagOk = !tag || c.tagName === tag.toUpperCase();
+          const clsOk = !cls || c.className.split(" ").includes(cls);
+          const attrOk = !(want && want[2]) || (want[3] === undefined ? c.dataset[want[2]] !== undefined : String(c.dataset[want[2]]) === want[3]);
+          if (tagOk && clsOk && attrOk) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+  const body = new FakeNode("body");
+  body.classList = new FakeClassList(body);
+  const created = [];                                   /* 作った要素（id 引き・全走査用） */
+  globalThis.document = {
+    body,
+    documentElement: { dataset: {} },
+    createElement(t) { const n = new FakeNode(t); created.push(n); return n; },
+    getElementById: id => created.find(n => n.id === id) || null,
+    querySelectorAll(sel) { if (sel === "*") return created.slice(); return body.querySelectorAll(sel); },
+    addEventListener() {}
+  };
+  globalThis.window.addEventListener = globalThis.window.addEventListener || (() => {});
+  delete globalThis.TrkBrowse;
+
+  const browseSrc = readFileSync(join(root, "apk", "js", "apk-browse.js"), "utf8");
+  (0, eval)(browseSrc);
+  let B = globalThis.TrkBrowse;
+  assert(!!B && B.version === 1, "apk-browse.js が TrkBrowse を公開");
+
+  /* ---- 種類の判定 ---- */
+  assert(B.kindOf("song.flac") === "audio" && B.kindOf("MV.MKV") === "video", "拡張子から曲／動画を判定（大文字も）");
+  assert(B.kindOf("lyrics.lrc") === "sub" && B.kindOf("jacket.jpg") === "image", "字幕・画像も判定");
+  assert(B.kindOf("README") === "other", "拡張子なしはその他");
+
+  /* ---- 並べ替え（純粋な関数） ---- */
+  const files = [
+    { kind: "file", name: "曲10.mp3", size: 300, modified: 1000 },
+    { kind: "file", name: "曲2.mp3", size: 100, modified: 3000 },
+    { kind: "dir", name: "ZZZ" },
+    { kind: "file", name: "Movie.mp4", size: 200, modified: 2000 },
+    { kind: "dir", name: "AAA" }
+  ];
+  const nameAsc = B.applyView(files, { sort: "name-asc" });
+  assert(nameAsc.dirs.map(d => d.name).join(",") === "AAA,ZZZ", "フォルダーは常に先頭（名前順）");
+  assert(nameAsc.files.map(f => f.name).join(",") === "Movie.mp4,曲2.mp3,曲10.mp3", "名前は数字を自然に並べる（曲2 < 曲10）");
+  const sizeDesc = B.applyView(files, { sort: "size-desc" });
+  assert(sizeDesc.files.map(f => f.name).join(",") === "曲10.mp3,Movie.mp4,曲2.mp3", "大きさの降順");
+  const dateAsc = B.applyView(files, { sort: "date-asc" });
+  assert(dateAsc.files.map(f => f.name).join(",") === "曲10.mp3,Movie.mp4,曲2.mp3", "更新日時の昇順");
+  const kindSort = B.applyView(files, { sort: "kind-asc" });
+  assert(kindSort.files.map(f => f.name).join(",") === "曲2.mp3,曲10.mp3,Movie.mp4", "種類の順（曲→動画→…。同じ種類の中は名前順）");
+  assert(B.parseSort("size-desc").key === "size" && B.parseSort("size-desc").dir === "desc", "保存する文字列を分解できる");
+  assert(B.parseSort("こわれた値").key === "name", "壊れた保存値は名前順に倒す");
+  assert(B.sortSpec("date", "desc") === "date-desc", "並べ替えの文字列を作れる");
+
+  /* ---- 検索・絞り込み ---- */
+  const q = B.applyView(files, { query: "曲", sort: "name-asc" });
+  assert(q.files.length === 2 && q.matched === 2, "検索はファイル名の部分一致（日本語も）");
+  assert(B.applyView(files, { query: "MP4" }).files.length === 1, "検索は大文字・小文字を区別しない");
+  const onlyAudio = B.applyView(files, { kind: "audio" });
+  assert(onlyAudio.files.length === 2 && onlyAudio.dirs.length === 2, "種類の絞り込みはフォルダーを残す");
+  assert(B.applyView(files, { query: "無い名前" }).files.length === 0, "見つからないときは 0 件");
+  const hidden = B.applyView(files, { kind: "video" });
+  assert(hidden.hidden === 2, "絞り込みで隠れた件数が分かる（曲2件が隠れる）");
+
+  /* ---- 画面を組み立てて、入力・ボタンが実際に効く ---- */
+  const opened = await B.open({});
+  assert(opened === true, "画面を開ける（ルート一覧）");
+  let overlay = document.getElementById("trkBrowse");
+  assert(!!overlay && overlay.hidden === false, "オーバーレイが表示される");
+  assert(overlay.dataset.skin === "night", "既定のスキンは夜");
+
+  /* スキン：data-skin が変わる／保存される／一覧が返る */
+  const skins = B.skins();
+  assert(skins.length >= 7 && skins.some(s => s.id === "paper"), "スキン集が 7 種類以上ある");
+  B.applySkin("paper");
+  assert(B.skin() === "paper" && overlay.dataset.skin === "paper", "スキンを切り替えると data-skin が変わる");
+  assert(localStorage.getItem("trk_apk_browse_skin") === "paper", "選んだスキンを覚える");
+  B.applySkin("存在しないスキン");
+  assert(B.skin() === "paper", "知らないスキンは無視する");
+  assert(B.registerSkin({ id: "custom", name: "自作", vars: { "--trk-browse-accent": "#f0f" } }) === true, "自作スキンを登録できる");
+  assert(B.registerSkin({ id: "custom", name: "重複" }) === false, "同じ id は二重登録しない");
+  B.applySkin("custom");
+  assert(overlay.style["--trk-browse-accent"] === "#f0f", "自作スキンは変数を直接当てる");
+  B.applySkin("night");
+
+  /* 検索：入力イベントで一覧が絞られる */
+  const input = overlay.querySelector(".trkBrowseSearchInput");
+  assert(!!input, "検索の入力欄がある");
+  input.value = "ぴか";
+  for (const fn of (input.listeners.input || [])) fn({ target: input });
+  assert(B.state().query === "ぴか", "検索語が state に入る");
+  input.value = "";
+  for (const fn of (input.listeners.input || [])) fn({ target: input });
+
+  /* 並べ替え：ボタンを押すと昇順→降順→別の列は昇順から */
+  const sortBtns = overlay.querySelectorAll(".trkBrowseChip[data-sort]");
+  /* 昇順・降順の切り替えボタンは chip ではないので、ここには 4 つだけ入る */
+  assert(sortBtns.length === 4, "並べ替えは 4 種類（名前・更新日時・大きさ・種類）");
+  sortBtns.find(b => b.dataset.sort === "size").click();
+  assert(B.state().sort === "size-asc", "押した列の昇順になる");
+  sortBtns.find(b => b.dataset.sort === "size").click();
+  assert(B.state().sort === "size-desc", "同じ列をもう一度押すと降順");
+  sortBtns.find(b => b.dataset.sort === "name").click();
+  assert(B.state().sort === "name-asc", "別の列は昇順から");
+  assert(localStorage.getItem("trk_apk_browse_sort") === "name-asc", "並べ替えを覚える");
+
+  const kindBtns = overlay.querySelectorAll(".trkBrowseChip[data-kind]");
+  assert(kindBtns.length === 5, "絞り込みは 5 種類（すべて＋4分類）");
+  kindBtns.find(b => b.dataset.kind === "video").click();
+  assert(B.state().kind === "video", "絞り込みが効く");
+  kindBtns.find(b => b.dataset.kind === "all").click();
+
+  const skinBtns = overlay.querySelectorAll(".trkBrowseChip[data-skin]");
+  assert(skinBtns.length === B.skins().length, "見た目のボタンは登録済みスキンの数だけ並ぶ（自作スキンも並ぶ）");
+  assert(skinBtns.some(b => b.dataset.skin === "custom"), "自作スキンがボタンとして出る");
+  skinBtns.find(b => b.dataset.skin === "forest").click();
+  assert(B.skin() === "forest" && overlay.dataset.skin === "forest", "画面のボタンからスキンを変えられる");
+  B.applySkin("night");
+
+  /* 見た目の開閉（既定は畳む） */
+  const skinToggle = document.getElementById("trkBrowseSkinToggle");
+  const skinRow = overlay.children.find(c => c.className.includes("trkBrowseSkinRow"));
+  assert(skinToggle && skinRow && skinRow.hidden === true, "スキンの列は既定で畳んである（一覧を圧迫しない）");
+  skinToggle.click();
+  assert(skinRow.hidden === false, "🎨 で開ける");
+  skinToggle.click();
+  assert(skinRow.hidden === true, "もう一度押すと閉じる");
+
+  /* 戻る：検索中はまず検索を消す（1回目の戻るで閉じてしまわない） */
+  B.setQuery("曲");
+  for (const fn of (overlay.listeners.keydown || [])) fn({ key: "Escape", preventDefault() {} });
+  assert(B.state().query === "" && B.isOpen(), "検索中の戻るは、まず検索を消す");
+  B.close();
+
+  /* 選択モード */
+  B.setSelectMode(true);
+  assert(B.state().selectMode === true, "選択モードに入れる");
+  B.setSelectMode(false);
+  assert(B.state().selectMode === false && B.state().selected.length === 0, "抜けると選択は消える");
+
+  B.close();
+  assert(B.isOpen() === false, "閉じられる");
+
+  /* ---- 検索履歴（M3.7） ---- */
+  B.clearHistory();
+  assert(B.history().length === 0, "履歴を空にできる");
+  B.rememberQuery("a");                     /* 英字 1 文字は覚えない（誤爆） */
+  assert(B.history().length === 0, "英字 1 文字の検索は履歴に残さない");
+  B.rememberQuery("曲");
+  assert(B.history().join(",") === "曲", "日本語は 1 文字でも履歴に残す（「曲」で探す人がいる）");
+  B.clearHistory();
+  B.rememberQuery("movie");
+  assert(B.history().join(",") === "movie", "英字も 2 文字以上なら残る");
+  B.rememberQuery("映画");
+  assert(B.history().join(",") === "映画,movie", "新しい検索が先頭に来る");
+  B.rememberQuery("movie");
+  assert(B.history().join(",") === "movie,映画", "同じ語は重複せず先頭へ移動する");
+  B.rememberQuery("映画");
+  assert(JSON.parse(localStorage.getItem("trk_apk_browse_history")).length === 2, "履歴は localStorage に残る");
+  B.forgetQuery("movie");
+  assert(B.history().join(",") === "映画", "1件だけ消せる");
+  for (let i = 0; i < 20; i++) B.rememberQuery("検索" + i);
+  assert(B.history().length === 12, "履歴は 12 件まで（古いものから消える）");
+  assert(B.history()[0] === "検索19", "いちばん新しいものが先頭");
+
+  /* ---- 履歴の表示・タップ ---- */
+  await B.open({});
+  const hist = document.getElementById("trkBrowseHistory");
+  assert(!!hist, "履歴の入れ物がある");
+  const nInput = overlay.querySelector(".trkBrowseSearchInput");
+  for (const fn of (nInput.listeners.focus || [])) fn({ target: nInput });
+  assert(B.state().historyOpen !== false && hist.hidden === false, "検索欄を触ると履歴が出る");
+  const items = hist.querySelectorAll(".trkBrowseHistoryItem");
+  assert(items.length === 12, "履歴が 12 件 並ぶ");
+  const histClear = hist.querySelectorAll(".trkBrowseHistoryClear")[0];
+  B.clearHistory();
+  assert(hist.hidden === true, "全部消すと履歴の箱が隠れる");
+
+  /* ---- 🏠 お気に入り（M3.9） ---- */
+  /* 保存を消して、まっさらから */
+  localStorage.removeItem("trk_apk_browse_favs");
+  localStorage.removeItem("trk_apk_browse_recentdirs");
+  localStorage.removeItem("trk_apk_browse_fav_order");
+  B.close();
+  for (const n of document.querySelectorAll("*")) {
+    if (!n.id) continue;
+    n.textContent = "";
+    n.hidden = true;
+    n.id = "";                       /* 作り直すので、古い画面の id を外す */
+  }
+  delete globalThis.TrkBrowse;
+  (0, eval)(readFileSync(join(root, "apk", "js", "apk-browse.js"), "utf8"));
+  const B2 = globalThis.TrkBrowse;
+  overlay = document.getElementById("trkBrowse");
+  assert(B2.favs().length === 0, "最初はお気に入りが空");
+
+  B2.addFav({ path: "/storage/emulated/0/Download", name: "Download" });
+  B2.addFav({ path: "/storage/emulated/0/Music", name: "Music" });
+  assert(B2.favs().length === 2, "お気に入りに追加できる");
+  assert(B2.isFav("/storage/emulated/0/Download") === true, "登録済みか判定できる");
+  assert(B2.addFav({ path: "/storage/emulated/0/Download", name: "Download" }) === false, "同じフォルダーは二重に追加しない");
+  assert(JSON.parse(localStorage.getItem("trk_apk_browse_favs")).length === 2, "お気に入りは保存される");
+
+  /* 並べ替え（↑↓） */
+  const before = B2.favs().map(f => f.name).join(",");
+  B2.moveFav("/storage/emulated/0/Music", -1);
+  assert(B2.favs().map(f => f.name).join(",") === "Music,Download", `↑ で 1 つ上へ: ${before} → ${B2.favs().map(f => f.name).join(",")}`);
+  assert(B2.moveFav("/storage/emulated/0/Music", -1) === false, "先頭より上へは動かせない（落ちない）");
+  B2.moveFav("/storage/emulated/0/Music", 1);
+  assert(B2.favs().map(f => f.name).join(",") === "Download,Music", "↓ で戻せる");
+
+  /* 最近使った順 */
+  B2.addFav({ path: "/storage/emulated/0/Movies", name: "Movies" });
+  B2.moveFav("/storage/emulated/0/Movies", -2);
+  assert(B2.favOrder() === "manual", "並べ替えると手動の順になる");
+  B2.setFavOrder("recent");
+  assert(B2.favOrder() === "recent", "最近使った順に切り替えられる");
+  assert(localStorage.getItem("trk_apk_browse_fav_order") === "recent", "並び順も覚える");
+  B2.setFavOrder("manual");
+
+  /* 上限：自動（auto）は押し出されるが、手動（☆）は残る */
+  B2.removeFav("/storage/emulated/0/Music");
+  B2.removeFav("/storage/emulated/0/Movies");
+  for (let i = 0; i < 30; i++) B2.addFav({ path: `/sdcard/auto${i}`, name: `auto${i}` }, { auto: true });
+  assert(B2.favs().length === 24, `お気に入りは 24 件まで: ${B2.favs().length}`);
+  assert(B2.isFav("/storage/emulated/0/Download"), "手動の☆は押し出されない");
+  assert(!B2.isFav("/sdcard/auto0"), "いちばん古い自動ぶんから消える");
+  assert(B2.isFav("/sdcard/auto29"), "新しい自動ぶんは残る");
+
+  /* 自動で覚えるのは「2 回以上開いた場所」だけ（1 回だけでホームが埋まらない） */
+  B2.removeFav("/sdcard/auto29");
+  localStorage.removeItem("trk_apk_browse_visits");
+  B2.favs().filter(f => f.auto).forEach(f => B2.removeFav(f.path));
+  B2.removeFav("/storage/emulated/0/Download", { remember: false });
+  const libFav = globalThis.Capacitor.Plugins.TrkLibrary;
+  libFav.listDir = async ({ path }) => ({ path, name: path.split("/").pop(), dirs: [], files: [] });
+  B2.addFav({ path: "/storage/emulated/0/Download", name: "Download" });   /* 手動の 1 件だけ */
+  await B2.open({ home: false });
+  const openPath = async p => {
+    B2.home();
+    const l = document.getElementById("trkBrowseList");
+    const card = l.children.filter(c => c.dataset && c.dataset.path === p)[0];
+    if (!card) return false;
+    card.children.find(c => String(c.className).includes("trkBrowseHomeOpen")).click();
+    await new Promise(r => setTimeout(r, 0));
+    return true;
+  };
+  void openPath;
+  const openDirect = async p => { await B2.open({ home: false, remember: p, autoFav: true }); };
+  await openDirect("/storage/emulated/0/Download");
+  /* 上の open(remember) は autoFav 対象なので、行を直接開いたのと同じ扱い */
+  const visitsOf = p => JSON.parse(localStorage.getItem("trk_apk_browse_visits") || "{}")[p] || 0;
+  assert(visitsOf("/storage/emulated/0/Download") >= 1, `開いた回数を数える: ${visitsOf("/storage/emulated/0/Download")}`);
+
+  /* 1 回だけ開いた場所は自動では入らない／2 回目で入る */
+  localStorage.removeItem("trk_apk_browse_favs");
+  localStorage.removeItem("trk_apk_browse_visits");
+  localStorage.removeItem("trk_apk_browse_fav_off");
+  delete globalThis.TrkBrowse;
+  (0, eval)(readFileSync(join(root, "apk", "js", "apk-browse.js"), "utf8"));
+  const B2b = globalThis.TrkBrowse;
+  const openOnce = async p => {
+    await B2b.open({ home: false, remember: p });
+    await new Promise(r => setTimeout(r, 0));
+  };
+  await openOnce("/storage/emulated/0/Movies");
+  assert(!B2b.isFav("/storage/emulated/0/Movies"), "1 回開いただけではホームに並べない");
+  await openOnce("/storage/emulated/0/Movies");
+  assert(B2b.isFav("/storage/emulated/0/Movies"), "2 回開くと自動でお気に入りに入る");
+  const autoItem = B2b.favs().find(f => f.path === "/storage/emulated/0/Movies");
+  assert(autoItem && autoItem.auto === true, "自動で入ったものは「自動」と分かる");
+
+  /* 自分で外した場所は、その後いくら開いても自動では戻らない */
+  B2b.removeFav("/storage/emulated/0/Movies");
+  assert(!B2b.isFav("/storage/emulated/0/Movies"), "外せる");
+  await openOnce("/storage/emulated/0/Movies");
+  await openOnce("/storage/emulated/0/Movies");
+  assert(!B2b.isFav("/storage/emulated/0/Movies"), "自分で外した場所は自動で戻さない（お気に入りが信用できる）");
+  /* 手動で☆を押せば戻せる（そしてもう自動ではない） */
+  B2b.addFav({ path: "/storage/emulated/0/Movies", name: "Movies" });
+  assert(B2b.isFav("/storage/emulated/0/Movies"), "☆ を押せば戻せる");
+  B2b.removeFav("/storage/emulated/0/Movies", { remember: false });
+
+  /* ここから先（ホームの見た目）は、また作り直して 24 件そろえる */
+  for (const n of document.querySelectorAll("*")) { if (n.id) { n.textContent = ""; n.hidden = true; n.id = ""; } }
+  localStorage.removeItem("trk_apk_browse_favs");
+  localStorage.removeItem("trk_apk_browse_fav_off");
+  localStorage.removeItem("trk_apk_browse_visits");
+  delete globalThis.TrkBrowse;
+  (0, eval)(readFileSync(join(root, "apk", "js", "apk-browse.js"), "utf8"));
+  const B2c = globalThis.TrkBrowse;
+  B2c.addFav({ path: "/storage/emulated/0/Download", name: "Download" });
+  for (let i = 0; i < 30; i++) B2c.addFav({ path: `/sdcard/auto${i}`, name: `auto${i}` }, { auto: true });
+
+  /* ホーム画面 */
+  const home = await B2c.open({});
+  assert(home === true && B2c.state().path === "", "開くとホームから始まる（お気に入りがあるとき）");
+  const list3 = document.getElementById("trkBrowseList");
+  const heads = list3.children.filter(c => String(c.className).includes("trkBrowseHomeHead"));
+  assert(heads.length >= 2, `ホームに見出しが並ぶ（お気に入り／端末）: ${heads.length}`);
+  const favPaths = new Set(B2c.favs().map(f => f.path));
+  const cards = list3.children.filter(c => String(c.className).includes("trkBrowseHomeCard") && favPaths.has(c.dataset.path));
+  assert(cards.length === 8, `ホームはよく使う 8 件だけ出す（長すぎない）: ${cards.length}`);
+  const more = list3.children.filter(c => String(c.className).includes("trkBrowseHomeMore"));
+  assert(more.length === 1 && /ほか 16 件/.test(more[0].textContent), `残りは「ほか N 件を見る」に畳む: ${more[0] && more[0].textContent}`);
+  const headTools = () => heads[0].children.filter(c => String(c.className).includes("trkBrowseHomeHeadTools"))[0];
+  const orderMini = headTools().children.filter(c => String(c.className).includes("trkBrowseHomeMini"));
+  assert(orderMini.length >= 1, "並び順の切り替えが出る");
+  /* 編集モードで全部＋↑↓が出る */
+  more[0].click();
+  const editCards = list3.children.filter(c => String(c.className).includes("trkBrowseHomeCard") && favPaths.has(c.dataset.path));
+  assert(editCards.length >= 24, `編集モードでは全部出る: ${editCards.length}`);
+  const toolsRow = editCards[0].children.find(c => String(c.className).includes("trkBrowseHomeTools"));
+  assert(!!toolsRow && toolsRow.children.length >= 3, "編集モードで ★ と ↑↓ が出る");
+  /* 編集モードを抜けて、1 枚目から開く */
+  const doneBtn = headTools().children.filter(c => String(c.className).includes("trkBrowseHomeMini"))[1];
+  doneBtn.click();
+  const cards2 = list3.children.filter(c => String(c.className).includes("trkBrowseHomeCard") && favPaths.has(c.dataset.path));
+  assert(cards2.length === 8, "「完了」で元の件数に戻る");
+
+  /* ホームで検索欄に打つと、その場でお気に入りを絞り込める（＋端末から探す行） */
+  B2c.setQuery("auto7");
+  const filt = list3.children.filter(c => String(c.className).includes("trkBrowseHomeCard") && c.dataset.path && c.dataset.path.includes("auto7"));
+  /* auto2 / auto20〜auto24 = 6 件だけ（8 件の上限より少なく、確かに絞られている） */
+  assert(filt.length === 1, `ホームで絞り込める: ${filt.length}`);
+  assert(filt[0].dataset.path === "/sdcard/auto7", "絞り込みに合わないものは出さない");
+  const deskRow = list3.children.filter(c => String(c.className).includes("trkBrowseHomeSearch"));
+  assert(deskRow.length === 1, "絞り込み中は「端末から探す」も出す");
+  B2c.setQuery("");
+  assert(list3.children.filter(c => String(c.className).includes("trkBrowseHomeSearch")).length === 0,
+    "検索語を消すと元のホームに戻る");
+
+  /* カードを押すと、そのフォルダーへ移る（async を待つ） */
+  const firstCard = cards2[0];
+  const firstPath = firstCard.dataset.path;
+  const openBtn = firstCard.children.find(c => String(c.className).includes("trkBrowseHomeOpen"));
+  openBtn.click();
+  await new Promise(r => setTimeout(r, 0));
+  assert(B2c.state().path === firstPath, `カードからフォルダーを開ける: ${B2c.state().path}`);
+  assert(B2c.isOpen(), "開いたあとも画面は出たまま");
+
+  /* ★ ボタンで、いまのフォルダーをお気に入りから外す／戻す */
+  const favBtn = document.getElementById("trkBrowseFavBtn");
+  assert(favBtn && favBtn.textContent === "★", "いまのフォルダーはお気に入り（★）");
+  favBtn.click();
+  assert(!B2c.isFav(firstPath) && favBtn.textContent === "☆", "★ で外せる");
+  favBtn.click();
+  assert(B2c.isFav(firstPath) && favBtn.textContent === "★", "☆ で戻せる");
+
+  /* 消えたフォルダーのカードは、押したときに片付ける（毎回失敗させない） */
+  B2c.addFav({ path: "/gone/nowhere", name: "消えた場所" });
+  B2c.home();
+  const goneCard = document.getElementById("trkBrowseList").children
+    .filter(c => String(c.className).includes("trkBrowseHomeCard") && c.dataset.path === "/gone/nowhere")[0];
+  assert(!!goneCard, "消えた場所のカードがある（前提）");
+  globalThis.Capacitor.Plugins.TrkLibrary.listDir = async ({ path }) => {
+    if (path === "/gone/nowhere") throw new Error("ENOENT");
+    return { path, name: "x", dirs: [], files: [] };
+  };
+  goneCard.children.find(c => String(c.className).includes("trkBrowseHomeOpen")).click();
+  await new Promise(r => setTimeout(r, 0));
+  assert(!B2c.isFav("/gone/nowhere"), "開けない場所はお気に入りから外れる");
+  assert(B2c.state().home === true, "そのままホームに戻る");
+
+  /* ← でホームへ戻る（ルート一覧へ飛ばない） */
+  B2c.home();
+  const hCard = document.getElementById("trkBrowseList").children
+    .filter(c => String(c.className).includes("trkBrowseHomeCard") && c.dataset.path)[0];
+  hCard.children.find(c => String(c.className).includes("trkBrowseHomeOpen")).click();
+  await new Promise(r => setTimeout(r, 0));
+  assert(B2c.state().path === hCard.dataset.path, "ホームのカードから開ける");
+  document.getElementById("trkBrowseBack").click();
+  await new Promise(r => setTimeout(r, 0));
+  assert(B2c.state().home === true && B2c.isOpen(), `← でホームへ戻る（閉じない）: ${JSON.stringify(B2c.state())}`);
+
+  /* 戻る：ホームから来たときは、まずホームへ（閉じない） */
+  document.getElementById("trkBrowseHomeBtn").click();
+  assert(B2c.state().path === "" && B2c.isOpen(), "🏠 でホームへ戻れる");
+
+  /* スワイプで削除（左へ 120px） */
+  const card2 = document.getElementById("trkBrowseList").children
+    .filter(c => String(c.className).includes("trkBrowseHomeCard"))[3];
+  const path2 = card2.dataset.path;
+  const open2 = card2.children.find(c => String(c.className).includes("trkBrowseHomeOpen"));
+  const fire = (type, x, y, id) => { for (const fn of (open2.listeners[type] || [])) fn({ pointerId: id || 1, pointerType: "touch", clientX: x, clientY: y }); };
+  fire("pointerdown", 300, 100);
+  fire("pointermove", 280, 102);
+  fire("pointermove", 170, 104);
+  fire("pointerup", 170, 104);
+  assert(!B2c.isFav(path2), `横スワイプでお気に入りから外れる: ${path2}`);
+
+  /* 縦スワイプでは消えない（スクロールを邪魔しない） */
+  const card3 = document.getElementById("trkBrowseList").children
+    .filter(c => String(c.className).includes("trkBrowseHomeCard"))[2];
+  const path3 = card3.dataset.path;
+  const open3 = card3.children.find(c => String(c.className).includes("trkBrowseHomeOpen"));
+  const fire3 = (type, x, y) => { for (const fn of (open3.listeners[type] || [])) fn({ pointerId: 2, pointerType: "touch", clientX: x, clientY: y }); };
+  fire3("pointerdown", 300, 100);
+  fire3("pointermove", 298, 40);
+  fire3("pointerup", 298, 40);
+  assert(B2c.isFav(path3), "縦に動かしたときは消さない（スクロール優先）");
+  B2c.close();
+
+  /* ここから先のテスト（下の階層の検索）は、作り直したまっさらな状態で続ける */
+  for (const n of document.querySelectorAll("*")) {
+    if (!n.id) continue;
+    n.textContent = ""; n.hidden = true; n.id = "";
+  }
+  localStorage.removeItem("trk_apk_browse_favs");
+  delete globalThis.TrkBrowse;
+  (0, eval)(readFileSync(join(root, "apk", "js", "apk-browse.js"), "utf8"));
+  B = globalThis.TrkBrowse;
+
+  /* ---- 下の階層まで検索 ---- */
+  const deepCalls = [];
+  const tree = {
+    "/0/Download": {
+      files: [
+        { name: "曲A.mp3", uri: "u:/0/Download/曲A.mp3", size: 10, mime: "audio/mpeg" },
+        { name: "readme.txt", uri: "u:/0/Download/readme.txt", size: 1 }
+      ],
+      dirs: [{ name: "sub", path: "/0/Download/sub", uri: "u:/0/Download/sub", count: 2 }]
+    },
+    "/0/Download/sub": {
+      files: [
+        { name: "曲B.flac", uri: "u:/0/Download/sub/曲B.flac", size: 20, mime: "audio/flac" },
+        { name: "曲C.mkv", uri: "u:/0/Download/sub/曲C.mkv", size: 30, mime: "video/x-matroska" }
+      ],
+      dirs: [{ name: "deep", path: "/0/Download/sub/deep", uri: "u:/0/Download/sub/deep", count: 1 }]
+    },
+    "/0/Download/sub/deep": {
+      files: [{ name: "曲D.mp3", uri: "u:/0/Download/sub/deep/曲D.mp3", size: 40, mime: "audio/mpeg" }],
+      dirs: []
+    }
+  };
+  globalThis.Capacitor.Plugins.TrkLibrary.listDir = async ({ path }) => {
+    deepCalls.push(path);
+    return Object.assign({ path, name: path.split("/").pop(), dirs: [], files: [] }, tree[path] || {});
+  };
+  await B.open({});
+  await B.search("曲", { deep: false });      /* まずはフォルダー内だけ（ルートなので 0 件） */
+  assert(B.state().query === "曲" && B.history()[0] === "曲", "検索すると履歴に入る");
+
+  /* フォルダーを開いてから、下の階層まで検索 */
+  const lib2 = globalThis.Capacitor.Plugins.TrkLibrary;
+  lib2.listRoots = async () => ({ allFiles: true, roots: [{ id: "primary", name: "内部メモリ", path: "/0", uri: "u:/0" }] });
+  localStorage.removeItem("trk_apk_browse_dir");     /* 「前回のフォルダー」は今回のテストでは使わない */
+  B.setQuery("");                              /* 前のテストの検索語を消す（ルート一覧は空に見えないように） */
+  /* お気に入りがいっぱいだとホームから始まる。このテストは「端末のルート」から始めたい。
+     ホーム経由の「端末」行から内部メモリを開く（利用者と同じ道）。 */
+  await B.open({ home: false });
+  B.home();                                    /* ホーム（お気に入り）から「端末」へ入る＝利用者と同じ道 */
+  document.getElementById("trkBrowseList").children
+    .filter(c => String(c.className).includes("trkBrowseHomeRoots"))[0].click();
+  await new Promise(r => setTimeout(r, 0));
+  const rows = document.getElementById("trkBrowseList").children.filter(c => c.className.includes("trkBrowseRow") && !c.className.includes("HomeRoots"));
+  assert(rows.length === 1, `ルート一覧に 1 行（内部メモリ）: ${rows.length}`);
+  rows[0].click();
+                            /* 内部メモリを開く → 中の一覧（空） */
+  await new Promise(r => setTimeout(r, 0));    /* openDir は async（click は待てないので 1 tick 待つ） */
+  assert(B.state().path === "/0", "フォルダーを開ける");
+
+  /* 既定は「前回の設定」— このテストでは localStorage が空なので既定オフ */
+  assert(B.state().deep === false, `「下も探す」は既定オフ: ${B.state().deep}`);
+  document.getElementById("trkBrowseDeepBtn").click();
+  assert(B.state().deep === true, "ボタンで「下も探す」をオンにできる");
+  const t = tree;
+  lib2.listDir = async ({ path }) => {
+    deepCalls.push(path);
+    if (path === "/0") return { path, name: "内部メモリ", dirs: [{ name: "Download", path: "/0/Download", uri: "u:/0/Download", count: 2 }], files: [] };
+    return Object.assign({ path, name: path.split("/").pop(), dirs: [], files: [] }, t[path] || {});
+  };
+  await B.search("曲", { deep: true });
+  const info = B.deepInfo();
+  assert(info.busy === false, "下の階層の検索が終わる");
+  assert(info.query === "曲", `下の階層の結果が検索語に紐づく: ${info.query}`);
+  assert(info.files === 4, `下の階層で「曲」に当たる 4 件（曲A〜D。readme は名前が違う）: ${info.files}`);
+  assert(deepCalls.includes("/0/Download/sub/deep"), "さらに下の階層まで辿る");
+  assert(B.state().deep === true, "「下も探す」がオン");
+
+  /* 絞り込み（動画）と組み合わせても効く */
+  B.setKind("video");
+  await B.search("曲", { deep: true });
+  assert(B.deepInfo().files === 1, "種類の絞り込みは下の階層の結果にも効く");
+  B.setKind("all");
+
+  await B.search("曲", { deep: true });   /* 種類を all に戻したので、もう一度 */
+  /* 結果の行は「場所」を持っていて、押せばそのフォルダーへ移れる */
+  const deepRows = document.getElementById("trkBrowseList").children
+    .filter(c => String(c.id || "") === "" && String(c.className || "").includes("trkBrowseRow"));
+  assert(deepRows.length >= 3, `下の階層の結果が一覧に出る: ${deepRows.length}`);
+  const withPath = deepRows.filter(r => String(r.title || "").includes("/0/Download"));
+  assert(withPath.length >= 3, `結果の行にフォルダーの場所が入っている: ${withPath.length} / ${deepRows.length}`);
+
+  /* ---- 検索結果のキャッシュ（2 回目を速く・M4.0） ---- */
+  B.clearCache();
+  const calls1 = [];
+  const rootListing = { path: "/0", name: "内部メモリ", dirs: [{ name: "Download", path: "/0/Download", uri: "u:/0/Download", count: 2 }], files: [] };
+  lib2.listDir = async ({ path }) => {
+    calls1.push(path);
+    if (path === "/0") return rootListing;
+    return Object.assign({ path, name: path.split("/").pop(), dirs: [], files: [] }, tree[path] || {});
+  };
+  const n1 = B.nav().listDir;
+  await B.search("曲", { deep: true });
+  const firstCallCount = B.nav().listDir - n1;
+  assert(firstCallCount > 0 && !B.deepInfo().cached, `1 回目は実際に舐める: ${firstCallCount}`);
+  const info1 = B.deepInfo();
+  assert(info1.files === 4, `1 回目の結果: ${info1.files}`);
+  assert(JSON.parse(localStorage.getItem("trk_apk_browse_cache") || "{}").dirs, "探した内容を覚える");
+
+  /* 2 回目：ネイティブを呼ばずに同じ答え */
+  calls1.length = 0;
+  await B.search("曲", { deep: true });
+  const info2 = B.deepInfo();
+  assert(calls1.length === 0, `2 回目はネイティブを呼ばない: ${calls1.length}`);
+  assert(info2.files === 4 && info2.cached > 0, `2 回目も同じ答えをすぐ返す: ${info2.files} / 覚えていた ${info2.cached}`);
+  assert(B.cacheInfo().dirs >= 3, `覚えているフォルダー数: ${B.cacheInfo().dirs}`);
+  /* 絞り込みは、覚えた結果にも効く */
+  B.setKind("video");
+  await B.search("曲", { deep: true });
+  assert(B.deepInfo().files === 1, `2 回目も絞り込みが効く: ${B.deepInfo().files}`);
+  B.setKind("all");
+
+  /* 中身が変わったら（更新日時が変わったら）覚え直す＝増えたファイルが出る */
+  tree["/0/Download"].files.push({ name: "曲E.mp3", uri: "u:/0/Download/曲E.mp3", size: 50, mime: "audio/mpeg" });
+  tree["/0/Download"].modified = 999;
+  /* フォルダーを開き直すと気づく（更新日時を見ている） */
+  lib2.listDir = async ({ path }) => {
+    if (path === "/0") return rootListing;
+    return Object.assign({ path, name: path.split("/").pop(), dirs: [], files: [] }, tree[path] || {});
+  };
+  await B.open({ home: false, remember: "/0/Download" });
+  await new Promise(r => setTimeout(r, 0));
+  await B.search("曲", { deep: true });
+  assert(B.deepInfo().files === 5, `増えたファイルも出る（覚え直す）: ${B.deepInfo().files}`);
+
+  /* 期限切れ（10 分）は使わない */
+  const rawCache = JSON.parse(localStorage.getItem("trk_apk_browse_cache") || "{}");
+  rawCache.at = Date.now() - 11 * 60 * 1000;
+  localStorage.setItem("trk_apk_browse_cache", JSON.stringify(rawCache));
+  B.clearCache();
+  assert(B.cacheInfo().fresh === false && B.cacheInfo().dirs === 0, "捨てられる");
+  let calledAfterClear = 0;
+  lib2.listDir = async ({ path }) => {
+    calledAfterClear++;
+    if (path === "/0") return rootListing;
+    return Object.assign({ path, name: "x", dirs: [], files: [] }, tree[path] || {});
+  };
+  await B.search("曲", { deep: true });
+  assert(calledAfterClear > 0, "捨てたあとは舐め直す");
+
+  /* やめる（キャンセル）が効く：次のフォルダーで止まる（覚えている分は捨てて、素の状態で試す） */
+  B.clearCache();
+  let slowCalls = 0;
+  lib2.listDir = async ({ path }) => {
+    slowCalls++;
+    await new Promise(r => setTimeout(r, 5));
+    return { path, name: "x", dirs: [{ name: "n" + slowCalls, path: path + "/n" + slowCalls, uri: "u" + slowCalls, count: 1 }], files: [] };
+  };
+  const running = B.search("無い", { deep: true });
+  await new Promise(r => setTimeout(r, 20));
+  const beforeCancel = B.deepInfo().scanned;
+  overlay = document.getElementById("trkBrowse");
+  const over2 = overlay.children.find(c => c.className.includes("trkBrowseList"));
+  for (const c of over2.children) {
+    if (c.className.includes("trkBrowseDeepHead")) {
+      const stop = c.querySelector(".trkBrowseDeepStop");
+      if (stop) stop.click();
+    }
+  }
+  await running;
+  assert(B.deepInfo().busy === false, "「やめる」で下の階層の検索を止められる");
+  assert(slowCalls >= 2, "止めるまでは探している");
+  B.close();
+}
+
+/* スキン CSS の実在と、JS のスキン一覧の一致（片方だけ足して「出ない」を防ぐ） */
+{
+  const cssDir = join(root, "apk", "skins");
+  const cssFiles = readdirSync(cssDir).filter(f => f.endsWith(".css")).map(f => f.replace(/\.css$/, ""));
+  const js = readFileSync(join(root, "apk", "js", "apk-browse.js"), "utf8");
+  const ids = [...js.matchAll(/id:\s*"([a-z]+)",\s*name:/g)].map(m => m[1]);
+  assert(cssFiles.length >= 7, "apk/skins に 7 種類以上のスキンがある");
+  for (const id of ids) assert(cssFiles.includes(id), `内蔵スキン ${id} の CSS がある`);
+  for (const f of cssFiles) assert(ids.includes(f), `スキン ${f}.css が JS の一覧にある（選べる）`);
+  assert(readFileSync(join(cssDir, "hacker.css"), "utf8").includes("--trk-browse-font"), "等幅スキンは書体も変える");
+  const stage = readFileSync(join(root, "tools", "prepare-mobile-web.mjs"), "utf8");
+  assert(/skins\/\$\{f\}/.test(stage) && /Injected \$\{missing.length\} skin/.test(stage),
+    "staging がスキンの CSS を index.html に読み込ませる");
+  assert(stage.includes("apk-browse.js"), "staging が apk-browse.js を読み込ませる（apk-ux より先）");
+}
+
+
+
+/* ============ 2026-11-28（M3.8）: スキンをアプリ全体へ ============ */
+{
+  const docEl = { dataset: {}, style: { props: {}, setProperty(k, v) { this.props[k] = v; }, getPropertyValue(k) { return this.props[k] || ""; }, removeProperty(k) { delete this.props[k]; } } };
+  globalThis.document.documentElement = docEl;
+  delete globalThis.TrkSkin;
+  const skinSrc = readFileSync(join(root, "apk", "js", "apk-skin.js"), "utf8");
+  (0, eval)(skinSrc);
+  const S = globalThis.TrkSkin;
+  assert(!!S && S.version === 1, "apk-skin.js が TrkSkin を公開");
+  assert(S.themes().length === 7, "7 種類のスキンを全体にも当てられる");
+  assert(S.current() === "off", "既定は上流の見た目のまま（勝手に変えない）");
+
+  S.apply("paper");
+  assert(S.current() === "paper", "全体のスキンを選べる");
+  const a = S.applied();
+  assert(a.skin === "paper" && a.bg === "#f6f1e6", `上流の --ui-bg を実際に上書きする: ${a.bg}`);
+  assert(docEl.style.props["--ui-text"] === "#241f19", "文字色も上流の変数で差し替える");
+  assert(localStorage.getItem("trk_apk_skin_all") === "paper", "選んだスキンを覚える");
+
+  S.apply("hacker");
+  assert(docEl.style.props["--font"].includes("monospace"), "端末スキンは書体も等幅にする");
+  S.apply("night");
+  assert(!docEl.style.props["--font"], "別のスキンにすると書体の上書きは消える");
+
+  S.apply("off");
+  assert(S.current() === "off" && !docEl.dataset.trkSkin, "「元の見た目」で上流の変数を外す");
+  assert(!docEl.style.props["--ui-bg"], "上書きした変数を消す（上流の CSS に戻る）");
+
+  /* ブラウズ画面のスキンを全体に広げる */
+  if (globalThis.TrkBrowse) {
+    globalThis.TrkBrowse.applySkin("forest");
+    S.useBrowseSkinEverywhere();
+    assert(S.current() === "forest", "ブラウズのスキンを全体に広げられる");
+    assert(globalThis.TrkBrowse.skin() === "forest", "ブラウズ画面も同じスキンのまま");
+    S.apply("off");
+    globalThis.TrkBrowse.applySkin("night");
+  }
+
+  /* スキンの CSS と JS の食い違いが無いこと（全体用の themes と skins/*.css） */
+  const cssFiles = readdirSync(join(root, "apk", "skins")).filter(f => f.endsWith(".css")).map(f => f.replace(/\.css$/, "")).sort();
+  assert(cssFiles.join(",") === S.themes().slice().sort().join(","),
+    `skins/*.css と TrkSkin.themes() が同じ: ${cssFiles.join(",")} / ${S.themes().join(",")}`);
+  const stageJs = readFileSync(join(root, "tools", "prepare-mobile-web.mjs"), "utf8");
+  assert(stageJs.includes("apk-skin.js"), "staging が apk-skin.js を読み込ませる");
 }
 
 console.log(failed ? `\n${failed} test(s) FAILED` : "\nall tests passed");

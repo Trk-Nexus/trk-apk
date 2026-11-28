@@ -1,0 +1,12 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* 夜（既定）— trk の夜の色に合わせた、いちばん無難な見た目 */
+#trkBrowse[data-skin="night"] {
+  --trk-browse-bg: linear-gradient(160deg, #12161f, #0a0d14 62%);
+  --trk-browse-fg: #eef3f8;
+  --trk-browse-muted: #93a2b4;
+  --trk-browse-accent: #ffd166;
+  --trk-browse-row: rgba(255, 255, 255, .045);
+  --trk-browse-row-active: rgba(255, 209, 102, .18);
+  --trk-browse-line: rgba(255, 255, 255, .09);
+  --trk-browse-radius: 12px;
+}

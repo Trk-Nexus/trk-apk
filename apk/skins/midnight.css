@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* 深藍 — 寒色。動画の全画面から戻ったときの目に優しい青 */
+#trkBrowse[data-skin="midnight"] {
+  --trk-browse-bg: radial-gradient(circle at 20% 10%, #1b2a52, #060912 65%);
+  --trk-browse-fg: #e8f0ff;
+  --trk-browse-muted: #8fa3c8;
+  --trk-browse-accent: #7cc4ff;
+  --trk-browse-row: rgba(124, 196, 255, .08);
+  --trk-browse-row-active: rgba(124, 196, 255, .22);
+  --trk-browse-line: rgba(124, 196, 255, .16);
+  --trk-browse-radius: 14px;
+}
+#trkBrowse[data-skin="midnight"] .trkBrowseAdd { color: #04121f; }
