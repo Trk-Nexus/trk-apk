@@ -104,10 +104,18 @@ trk/tools/prepare-mobile-web.mjs ──► trk/mobile-web/
 | 5 | 走査が Thumbs.db/cover で3000件キャップ → リスト打ち切り | `isJunk()`（Thumbs.db・desktop.ini・AlbumArt_{…}.jpg・__MACOSX・$RECYCLE.BIN 等）を除外＋上限6000・`truncated` 返却 | ✅（APK側。拡張子/AppleDouble はパッチBで上流も） |
 | 6 | コーデック互換（ALAC/AC3/MPEG-2/ProRes は端末依存） | 変更不要・**実機での再生確認リスト**に追加 | 📱 実機待ち |
 
-- テスト：`tools/test-native-bridge.mjs` **44/44**（M2.5の31 ＋ レビュー由来の13）
+- テスト：`tools/test-native-bridge.mjs` **47/47**（M2.5の31 ＋ レビュー由来の13＋💾無効化の置換）
 - パッチA（trk-apk）：`2026-11-28-trk-apk-m2-6-shared-playback.patch` — 原因1・2(APK側)・3・5
-- パッチB（上流）：`2026-11-28-trk-upstream-skip-unplayable.patch` — 原因4と走査の拡張子対策。**上流非改変の方針との兼ね合いで投入先を判断のうえ適用**
+- パッチB（上流）：`2026-11-28-trk-upstream-skip-unplayable.patch` — 原因4と走査の拡張子対策
+
+**決定（2026-11-28・確認済み）**：
+1. パッチBは **上流 Trk-Nexus/trk へ PR**（上流非改変方針の一部をこの共通修正に限り変更。投入先＝上流で確定）
+2. APK の「💾 端末に残す」は **無効化**（永続許可で実体化は不要。設定UIを隠し・prefs を強制OFF・`keepSharedOn()` 常時false）
+3. 自動スキップ仕様は **レビューどおり**（最大10曲・手動⏭もスキップ・4言語トースト・手動タップは理由付き停止）
+4. **Media3 への移行を M3 のうちにはじめる**（プレイヤーモードの音声を ExoPlayer、ゲーム/効果は WebView のまま分割）
+
 - レビューの実機での設問（失敗曲の拡張子/サイズ・導入経路・💾ON/OFF・表示メッセージ）と M3 実機チェックは Issue #2 で回収
+- ⛔ パッチBの上流PRは GitHub 連携の書き込み権限（Trk-Nexus/trk が403）で保留 — 権限解決後に push→PR
 
 ## M3 — OS統合プレイヤー（VLC / Spotify 風の土台）
 

@@ -184,17 +184,17 @@ assert(real instanceof File && real.size === 3 && !T.isLazyFile(real), "普通�
 assert(!(f instanceof File), "遅延ファイルは instanceof File ではない（上流の判定を変えない）");
 assert(new Blob(["x"]) instanceof Blob, "Blob は触らない");
 
-/* 10) M2.6: 「💾 端末に残す」ON の getFile は失敗しても throw しない（走査全体を止めない） */
+/* 10) M2.6b: APK では「💾 端末に残す」を強制OFF（設定が true でも実体化しない・UI を隠す） */
 globalThis.core = { settings: { libKeepShared: true } };
+T.lockKeepShared();
+assert(core.settings.libKeepShared === false, "core.settings.libKeepShared を false に固定（復元・保存・チェックボックスの全経路を塞ぐ）");
+core.settings.libKeepShared = true;
+assert(core.settings.libKeepShared === false, "代入しても getter が false を返す（隠した設定を書き換えられても無効）");
 const entrySmall = { kind: "file", name: "s.flac", __trkNativeFileEntry: { uri: "content://x/s.flac", size: 16, mime: "audio/flac" } };
 const mat = await entrySmall.getFile();
-assert(mat instanceof File && !T.isLazyFile(mat) && mat.size === 16, "ON：小さい曲は本物の File に実体化（fetch）");
-fetchMode = "fail";
-const bigEntry = { kind: "file", name: "b.flac", __trkNativeFileEntry: { uri: "content://x/b.flac", size: 40 * 1024 * 1024, mime: "" } };
-let threw = false, lazyBack = null;
-try { lazyBack = await bigEntry.getFile(); } catch (_) { threw = true; }
-assert(!threw && T.isLazyFile(lazyBack), "ON：読み切れない曲は例外にせず遅延のまま返す");
-fetchMode = "ok";
+assert(T.isLazyFile(mat) && mat.size === 16 && mat.name === "s.flac", "設定がオンでも APK は実体化しない（遅延のまま返す＝走査も止まらない）");
+assert(/libKeepSharedChk/.test(src) && /libKeepSharedHint/.test(src), "設定UIのチェックボックスとヒントを隠すコードがブリッジにある");
+assert(/shadow_taiko_preferences_v2/.test(src) && /KEEP_SHARED_DISABLED/.test(src), "起動時に prefs を false へ書き換える強制OFFがブリッジにある");
 delete globalThis.core;
 
 /* 11) M3: navigator.mediaSession → TrkMedia プラグインのシム */

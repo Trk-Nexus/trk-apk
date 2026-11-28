@@ -149,5 +149,16 @@ TrkFileServer：ContentResolver / FileInputStream から Range（206）付きで
 - **走査のゴム除去（native）**：`TrkFilesPlugin.isJunk()` が Thumbs.db / desktop.ini /
   AlbumArt_{…}.jpg / `__MACOSX` / `$RECYCLE.BIN` / `System Volume Information` / `LOST.DIR` 等を
   候補・件数の双方から除外。上限 3000→**6000**（上流の走査6000件に一致）、結果に `truncated` を追加。
-- テスト：31→**44**（fetch の Range／200無視／配信停止フォールバック／50MB 読込、
-  `new File([遅延])` の互換、💾ON getFile の非throw を追加）。
+- テスト：31→**47**（fetch の Range／200無視／配信停止フォールバック／50MB 読込、
+  `new File([遅延])` の互換、💾強制OFF の固定・非実体化・UI隠しを追加）。
+
+### 7.1 APK では「💾 端末に残す」を無効化（2026-11-28 決定）
+
+APK は `MANAGE_EXTERNAL_STORAGE` ＋ 永続 SAF 許可で常時読めるため実体化は不要
+（レビューの「実質不要・文言も事実と違う」指摘に対し、設定ごと出さない方針）。
+
+- `KEEP_SHARED_DISABLED = true`：`keepSharedOn()` が常時 false → `fileGetFile` は実体化しない（遅延のまま）
+- 起動時（core.js より前＝注入位置が先）に `shadow_taiko_preferences_v2`（と v1）の `libKeepShared` を false へ書き換え
+- `core.settings` 出現後に `Object.defineProperty` で getter=false / setter=noop に固定（復元・保存・チェックボックスの全経路）
+- 設定画面の `#libKeepSharedChk`（ラベルごと）と `#libKeepSharedHint` を非表示・無効化
+- 旧挙動に戻す場合は `KEEP_SHARED_DISABLED` を false にするだけ（コードは残置）
