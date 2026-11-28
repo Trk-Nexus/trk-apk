@@ -121,6 +121,12 @@ trk/tools/prepare-mobile-web.mjs ──► trk/mobile-web/
 
 実装と決定事項の全容は [`M3-MEDIA.md`](M3-MEDIA.md)（2026-11-28）。
 
+- [ ] **Media3（ExoPlayer）へのプレイヤー音声の移行**（2026-11-28 決定＝ask #4。
+      設計は [`MEDIA3-MIGRATION.md`](MEDIA3-MIGRATION.md)。プレイヤー＝Media3、ゲーム/効果＝WebView の分割）
+  - [ ] P1: native `TrkPlayer`（`media3-exoplayer`/`media3-session`）＋ブリッジ API（既定は web バックエンド）
+  - [ ] P2: `<audio>` 要素のプロキシ化でプレイヤーモードだけ native へ（上流無改修・二重出力の保険付き）
+  - [ ] P3: 実機検証（原因6 コーデック ALAC/AC3/MPEG-2/ProRes・効果なし運用の可否・通知/ロック画面）
+  - [ ] P4（任意）: プレイヤー効果の取り込み方針・2プレイヤー crossfade・デコーダ追加の要否
 - [x] **フォアグラウンドサービス**（`FOREGROUND_SERVICE_MEDIA_PLAYBACK`）でバックグラウンド再生を維持
   - [x] サービスの開始/停止を再生状態と同期（`TrkMediaPlugin.setState` ← mediaSession シム）
   - [x] アプリのタスク削除（スワイプ）時の挙動を決定・記録（**止めない**＝通知は残る）
