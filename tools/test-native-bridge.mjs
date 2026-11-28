@@ -486,6 +486,46 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
   assert(!t.rec.src.some(x => String(x).includes("late.wav")), "遅れて届いた変換結果は使わない");
   TP.transcode = origTranscode;
 
+  /* ===== 上流 Patch C（NotSupportedError だけ次の曲へスキップ）との順序の回帰 =====
+     変換中は「まだ元ファイルが入っている <audio>」の play() が NotSupportedError を返し得る。
+     それを返すと上流の stepMedia が変換完了前に次の曲へ飛ぶ（最大10曲）ので、
+     変換待ちの Promise を返し、WAV を入れ直したあとに解決しなければならない。 */
+  {
+    let slow;
+    TP.transcode = function (a) { this.calls.push(["transcode", a.uri]); return new Promise(r => { slow = r; }); };
+    t = mkVideo();
+    /* o.play は「変換前の元ファイル」を鳴らそうとして NotSupportedError を返す状態を再現 */
+    t.v.__trkOrig.play = () => { const e = new Error("unsupported"); e.name = "NotSupportedError"; return Promise.reject(e); };
+    t.v.src = alac; t.v.dispatchEvent(new Event("error"));
+    await tick();
+    let settled = false;
+    const p = t.v.play().then(() => { settled = true; }, () => { settled = "rejected"; });
+    await tick();
+    assert(settled === false, "Patch C 追従：変換中の play() は NotSupportedError を返さない（上流が曲を飛ばさない）");
+    slow({ uri: "file:///data/cache/trk-pcm/wait.wav", cached: false });
+    await p; await tick();
+    assert(settled === true, "Patch C 追従：変換が終わったら play() の Promise を解決する");
+    assert(decodeURIComponent(t.rec.src.at(-1) || "").includes("wait.wav"), "Patch C 追従：変換後の WAV が <audio> に入っている");
+
+    /* 変換が失敗したときも、待っている play() は解決して上流の理由表示・自動スキップへ渡す */
+    let slowFail;
+    TP.transcode = function (a) { this.calls.push(["transcode", a.uri]); return new Promise((_, rej) => { slowFail = rej; }); };
+    t = mkVideo();
+    t.v.__trkOrig.play = () => { const e = new Error("unsupported"); e.name = "NotSupportedError"; return Promise.reject(e); };
+    t.v.src = alac; t.v.dispatchEvent(new Event("error"));
+    await tick();
+    let s2 = null;
+    const p2 = t.v.play().then(() => { s2 = "resolved"; }, () => { s2 = "rejected"; });
+    await tick(); await tick();
+    assert(s2 === null, "変換が終わるまで play() は保留（曲のせいにしない）");
+    slowFail(Object.assign(new Error("decode"), { code: "decode" }));
+    await p2; await tick();
+    assert(s2 === "resolved", "変換に失敗しても待っている play() は解決（失敗は上流の error 経由で1回だけ）");
+    assert(t.up() === 1, "変換できなかったことは上流へ error で1回だけ伝える");
+    TP.transcodeMode = "ok";
+    TP.transcode = origTranscode;
+  }
+
   /* 端末の曲以外（blob:）・読み込み失敗（code 2）は触らない */
   t = mkVideo(); t.v.src = "blob:https://localhost/x"; t.v.dispatchEvent(new Event("error"));
   assert(t.up() === 1, "端末の曲以外は上流へそのまま");

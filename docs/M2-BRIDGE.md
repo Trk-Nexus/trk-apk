@@ -151,6 +151,7 @@ TrkFileServer：ContentResolver / FileInputStream から Range（206）付きで
   候補・件数の双方から除外。上限 3000→**6000**（上流の走査6000件に一致）、結果に `truncated` を追加。
 - テスト：31→**46**（fetch の Range／200無視／配信停止フォールバック／50MB 読込、
   `new File([遅延])` の互換、💾強制OFF の固定・非実体化・UI隠しを追加）。
+  その後 M3・Patch C 追従を経て現在 **135 件**。
 
 ### 7.1 APK では「💾 端末に残す」を無効化（2026-11-28 決定）
 

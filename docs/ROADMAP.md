@@ -115,7 +115,26 @@ trk/tools/prepare-mobile-web.mjs ──► trk/mobile-web/
 4. **Media3 への移行を M3 のうちにはじめる**（プレイヤーモードの音声を ExoPlayer、ゲーム/効果は WebView のまま分割）
 
 - レビューの実機での設問（失敗曲の拡張子/サイズ・導入経路・💾ON/OFF・表示メッセージ）と M3 実機チェックは Issue #2 で回収
-- ⛔ パッチBの上流PRは GitHub 連携の書き込み権限（Trk-Nexus/trk が403）で保留 — 権限解決後に push→PR
+- ✅ パッチBの上流PRは解決済み（上流 PR #104 → `c5d5f66`）
+
+## M2.7 — 上流 Patch C（再生不能曲の通知・依存関係の更新）への追従（2026-11-28）
+
+> 上流からの返信 `2026-11-28-trk-apk-reply-patch-c-security.md` を受けた追従。
+> 詳細は [`PATCH-C-FOLLOWUP.md`](PATCH-C-FOLLOWUP.md)。
+
+- [x] 上流 PR #105 の**マージを確認**（`d43b89a`。文書の「オープン中」は古い）
+- [x] **サブモジュール pin の切れを修正**：`c2a51cf`（上流に存在しないコミット）→ main `d43b89a`。
+      このせいで CI `build-apk` は直近3回 Checkout で失敗し、APK が作られていなかった
+- [x] **Capacitor 8.6.3 に統一**（上流と同一・`npm audit` 0件。`cap update android` で生成物の整合も確認）
+- [x] **Patch C と APK の変換（b）の順序バグ**：変換中の `play()` が `NotSupportedError` を返し、
+      上流が「再生できない曲」とみなして**変換完了前に次の曲へ飛ぶ**問題を修正
+      （変換完了で解決する Promise を返す・失敗は上流の `error` に1回だけ・回帰テスト4件）
+- [x] 上流テスト 2078/2078・APK ブリッジテスト全件・`prepare:mobile`＋`cap sync` を確認
+- [ ] CI で debug APK をビルド → Google Drive へ配布
+- [ ] 実機で Patch C の挙動（変換中の曲・連続失敗・シャッフル・自動再生制限/中断）を確認
+      （項目は [`PATCH-C-FOLLOWUP.md`](PATCH-C-FOLLOWUP.md) §6）
+- 📌 上流の既知の制限2点（全曲失敗時の理由が最後の曲になる／シャッフルで試行上限に達し得る）は
+  **未修正のまま**。APK は上流を書き換えないため、上流の判断待ち
 
 ## M3 — OS統合プレイヤー（VLC / Spotify 風の土台）
 
