@@ -13,9 +13,6 @@ import android.graphics.Bitmap;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
-import android.media.MediaMetadata;
-import android.media.session.MediaSession;
-import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -24,7 +21,10 @@ import android.os.PowerManager;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
+import androidx.media.MediaMetadataCompat;
 import androidx.media.app.NotificationCompat.MediaStyle;
+import androidx.media.session.MediaSessionCompat;
+import androidx.media.session.PlaybackStateCompat;
 
 import com.getcapacitor.Logger;
 
@@ -66,7 +66,7 @@ public class TrkMediaService extends Service {
     private static volatile TrkMediaService sInstance;
     private static volatile boolean sRunning;
 
-    private MediaSession session;
+    private MediaSessionCompat session;
     private NotificationManager notifManager;
     private AudioManager audioManager;
     private PowerManager.WakeLock wakeLock;
@@ -159,8 +159,8 @@ public class TrkMediaService extends Service {
             wakeLock.setReferenceCounted(false);
         }
         createChannel();
-        session = new MediaSession(this, "trk-playback");
-        session.setCallback(new MediaSession.Callback() {
+        session = new MediaSessionCompat(this, "trk-playback");
+        session.setCallback(new MediaSessionCompat.Callback() {
             @Override
             public void onPlay() {
                 dispatchJs("play", "{}");
@@ -267,17 +267,17 @@ public class TrkMediaService extends Service {
         int st;
         switch (s.playback) {
             case "playing":
-                st = PlaybackState.STATE_PLAYING;
+                st = PlaybackStateCompat.STATE_PLAYING;
                 break;
             case "paused":
-                st = PlaybackState.STATE_PAUSED;
+                st = PlaybackStateCompat.STATE_PAUSED;
                 break;
             default:
-                st = PlaybackState.STATE_NONE;
+                st = PlaybackStateCompat.STATE_NONE;
                 break;
         }
         try {
-            session.setPlaybackState(new PlaybackState.Builder()
+            session.setPlaybackState(new PlaybackStateCompat.Builder()
                 .setActions(actionsMask(s.actions))
                 .setState(st, Math.max(0, s.positionMs), (float) s.rate)
                 .build());
@@ -287,13 +287,13 @@ public class TrkMediaService extends Service {
 
         /* 2) MediaMetadata（通知・ロック画面の曲名とアート） */
         try {
-            MediaMetadata.Builder md = new MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, s.title.isEmpty() ? "trk!" : s.title)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, s.artist)
-                .putString(MediaMetadata.METADATA_KEY_ALBUM, s.album)
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, Math.max(0, s.durationMs));
+            MediaMetadataCompat.Builder md = new MediaMetadataCompat.Builder()
+                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, s.title.isEmpty() ? "trk!" : s.title)
+                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, s.artist)
+                .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, s.album)
+                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, Math.max(0, s.durationMs));
             if (s.hasArt && s.art != null) {
-                md.putBitmap(MediaMetadata.METADATA_KEY_ARTWORK, s.art);
+                md.putBitmap(MediaMetadataCompat.METADATA_KEY_ARTWORK, s.art);
             }
             session.setMetadata(md.build());
         } catch (Throwable t) {
@@ -328,22 +328,22 @@ public class TrkMediaService extends Service {
         for (String a : acts) {
             if (a == null) continue;
             switch (a) {
-                case "play": m |= PlaybackState.ACTION_PLAY; break;
-                case "pause": m |= PlaybackState.ACTION_PAUSE; break;
-                case "nexttrack": m |= PlaybackState.ACTION_SKIP_TO_NEXT; break;
-                case "previoustrack": m |= PlaybackState.ACTION_SKIP_TO_PREVIOUS; break;
-                case "seekto": m |= PlaybackState.ACTION_SEEK_TO; break;
-                case "seekforward": m |= PlaybackState.ACTION_FAST_FORWARD; break;
-                case "seekbackward": m |= PlaybackState.ACTION_REWIND; break;
-                case "stop": m |= PlaybackState.ACTION_STOP; break;
+                case "play": m |= PlaybackStateCompat.ACTION_PLAY; break;
+                case "pause": m |= PlaybackStateCompat.ACTION_PAUSE; break;
+                case "nexttrack": m |= PlaybackStateCompat.ACTION_SKIP_TO_NEXT; break;
+                case "previoustrack": m |= PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS; break;
+                case "seekto": m |= PlaybackStateCompat.ACTION_SEEK_TO; break;
+                case "seekforward": m |= PlaybackStateCompat.ACTION_FAST_FORWARD; break;
+                case "seekbackward": m |= PlaybackStateCompat.ACTION_REWIND; break;
+                case "stop": m |= PlaybackStateCompat.ACTION_STOP; break;
                 default: break;
             }
         }
         /* 再生/一時停止は常に揃える（通知のトグルが片側だけだと押せないため） */
-        if ((m & (PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE)) != 0) {
-            m |= PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE;
+        if ((m & (PlaybackStateCompat.ACTION_PLAY | PlaybackStateCompat.ACTION_PAUSE)) != 0) {
+            m |= PlaybackStateCompat.ACTION_PLAY | PlaybackStateCompat.ACTION_PAUSE;
         }
-        if (m == 0) m = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE;
+        if (m == 0) m = PlaybackStateCompat.ACTION_PLAY | PlaybackStateCompat.ACTION_PAUSE;
         return m;
     }
 

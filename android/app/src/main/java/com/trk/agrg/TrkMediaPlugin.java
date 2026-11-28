@@ -50,7 +50,7 @@ public class TrkMediaPlugin extends Plugin {
             String playback = state.has("playbackState") ? state.getString("playbackState", null) : null;
 
             Bitmap art = null;
-            boolean artClear = state.has("artworkClear") && state.getBool("artworkClear", false);
+            boolean artClear = state.optBoolean("artworkClear", false);
             if (state.has("artworkB64")) {
                 art = decodeArt(state.getString("artworkB64", null));
             }
@@ -60,9 +60,9 @@ public class TrkMediaPlugin extends Plugin {
             double rate = -1;
             org.json.JSONObject pos = state.optJSONObject("position");
             if (pos != null) {
-                double dur = pos.getDouble("duration", -1);
-                double p = pos.getDouble("position", -1);
-                double r = pos.getDouble("playbackRate", -1);
+                double dur = pos.optDouble("duration", -1);
+                double p = pos.optDouble("position", -1);
+                double r = pos.optDouble("playbackRate", -1);
                 if (dur >= 0) durationMs = Math.round(dur * 1000.0);
                 if (p >= 0) positionMs = Math.round(p * 1000.0);
                 if (r > 0) rate = r;
