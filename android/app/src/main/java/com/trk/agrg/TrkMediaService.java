@@ -7,6 +7,8 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
+import android.content.IntentFilter;
+import android.content.BroadcastReceiver;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
@@ -21,6 +23,7 @@ import android.os.PowerManager;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
+import androidx.core.content.ContextCompat;
 
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
@@ -158,6 +161,15 @@ public class TrkMediaService extends Service {
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "trk:playback");
             wakeLock.setReferenceCounted(false);
         }
+        /* 2026-11-28：イヤホン・Bluetooth が外れたら一時停止（ACTION_AUDIO_BECOMING_NOISY）。
+           外れた瞬間にスピーカーから大音量で鳴り続けるのを防ぐ（音楽アプリの定番の振る舞い）。 */
+        try {
+            ContextCompat.registerReceiver(this, noisyReceiver,
+                new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED);
+            noisyRegistered = true;
+        } catch (Throwable t) {
+            Logger.warn("TrkMedia: noisy receiver failed: " + t);
+        }
         createChannel();
         session = new MediaSession(this, "trk-playback");
         session.setCallback(new MediaSession.Callback() {
@@ -226,6 +238,10 @@ public class TrkMediaService extends Service {
 
     @Override
     public void onDestroy() {
+        if (noisyRegistered) {
+            try { unregisterReceiver(noisyReceiver); } catch (Throwable ignored) {}
+            noisyRegistered = false;
+        }
         sRunning = false;
         sInstance = null;
         try {
@@ -349,6 +365,18 @@ public class TrkMediaService extends Service {
         if (m == 0) m = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE;
         return m;
     }
+
+    private boolean noisyRegistered = false;
+    private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent != null && AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())
+                && "playing".equals(SNAP.playback)) {
+                pausedByFocus = false;   /* フォーカスが戻っても自動では再開しない */
+                dispatchJs("pause", "{}");
+            }
+        }
+    };
 
     /* ---------------- 音声フォーカス ---------------- */
 

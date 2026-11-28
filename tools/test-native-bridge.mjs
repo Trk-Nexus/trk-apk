@@ -75,7 +75,33 @@ globalThis.Capacitor = {
       async setVolume({ volume }) { this.calls.push(["volume", volume]); },
       async setPlaybackRate({ rate }) { this.calls.push(["rate", rate]); },
       async setDecoderMode({ mode }) { this.calls.push(["setDecoderMode", mode]); return { ok: true, decoderMode: mode }; },
-      async addListener(name, cb) { this.calls.push(["addListener", name]); this.stateCb = cb; return { remove() {} }; }
+      async addListener(name, cb) { this.calls.push(["addListener", name]); if (name === "transcode") this.transcodeCb = cb; else this.stateCb = cb; return { remove() {} }; },
+      /* 2026-11-28：鳴らない曲の PCM 変換（b） */
+      transcodeMode: "ok",
+      async transcode({ uri, mime }) {
+        this.calls.push(["transcode", uri, mime || ""]);
+        if (this.transcodeCb) this.transcodeCb({ uri, percent: 50 });
+        if (this.transcodeMode === "too_long") { const e = new Error("duration"); e.code = "too_long"; throw e; }
+        if (this.transcodeMode === "fail") { const e = new Error("decode"); e.code = "decode"; throw e; }
+        return { uri: "file:///data/cache/trk-pcm/abc.wav", durationMs: 1000, cached: false };
+      },
+      async cancelTranscode() { this.calls.push(["cancelTranscode"]); return { ok: true }; },
+      async clearTranscodeCache() { return { freed: 0 }; }
+    },
+    /* 2026-11-28 決定1・2：MediaStore と「アプリで開く」 */
+    TrkLibrary: {
+      granted: true,
+      async checkMediaAccess() { return { granted: this.granted, asked: true, canAsk: !this.granted }; },
+      async requestMediaAccess() { return { granted: this.granted, asked: true, canAsk: false }; },
+      async openAppSettings() {},
+      async consumeRendererGone() { return { gone: false }; },
+      async addListener() { return { remove() {} }; },
+      async scanMediaStore({ name }) {
+        return { name, skipped: 0, files: [
+          { rel: name + "/Music/Album/a.flac", name: "a.flac", size: 16, mime: "audio/flac", uri: "content://media/external/audio/media/1" },
+          { rel: name + "/Download/b.m4a", name: "b.m4a", size: 16, mime: "audio/mp4", uri: "content://media/external/audio/media/2" }
+        ] };
+      }
     }
   }
 };
@@ -386,6 +412,138 @@ T.setPlayerBackend("web");
 /* markMvSongs: music フォルダの .mp4/.webm/.mov に 🎬 を付ける（上流 VIDEO_ONLY_EXT の不足を補完）。
    Node スタブでは folderSongs が無いため安全に false を返すだけ。 */
 assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安全に false");
+
+/* ============ 2026-11-28：鳴らない曲（b＝変換が既定／a＝ネイティブ）・戻る・端末の曲・アプリで開く ============ */
+{
+  const tick = () => new Promise(r => setTimeout(r, 0));
+  assert(T.unplayableMode === "convert", "鳴らない曲の既定は「変換して再生」（b）");
+  assert(T.setUnplayableMode("native") === "native" && __ls.get("trk_unplayable_mode") === "native", "「ネイティブで再生」（a）を選べて保存される");
+  assert(T.setUnplayableMode("bogus") === "convert", "不正値は既定（変換）");
+  assert(T.playerBackend === "web", "ふだんの再生は web（エフェクト可）のまま");
+
+  const mkVideo = () => {
+    const v = new EventTarget();
+    T.installVideoFacadeOn(v);
+    const rec = { src: [], loads: 0 };
+    v.__trkOrig.src = { set(x) { rec.src.push(x); }, get() { return rec.src.at(-1) || ""; } };
+    v.__trkOrig.load = () => { rec.loads++; };
+    let upstreamErrors = 0;
+    v.addEventListener("error", () => { upstreamErrors++; });
+    return { v, rec, up: () => upstreamErrors };
+  };
+  const alac = "https://localhost/trk-file?u=" + encodeURIComponent("content://x/alac.m4a") + "&m=" + encodeURIComponent("audio/mp4");
+
+  /* b：変換 → WAV を <audio> に入れ直す。上流には error を見せない */
+  TP.calls.length = 0; TP.transcodeMode = "ok";
+  let t = mkVideo();
+  t.v.src = alac;
+  t.v.dispatchEvent(new Event("error"));
+  await tick(); await tick();
+  assert(TP.calls.some(c => c[0] === "transcode" && c[1] === "content://x/alac.m4a" && c[2] === "audio/mp4"), "b：鳴らない曲を ExoPlayer＋FFmpeg で変換する");
+  assert(t.up() === 0, "b：上流の error（失敗表示・自動スキップ）は出さない");
+  const wavSrc = t.rec.src.at(-1) || "";
+  assert(wavSrc.includes("/trk-file?u=") && decodeURIComponent(wavSrc).includes("file:///data/cache/trk-pcm/abc.wav") && decodeURIComponent(wavSrc).includes("m=audio/wav"), "b：変換した WAV を /trk-file 経由で <audio> へ（エフェクトが効く）");
+  assert(t.rec.loads === 1, "b：<audio> を読み込み直す");
+  t.v.dispatchEvent(new Event("error"));
+  assert(t.up() === 1, "2度目の失敗は上流へ（理由表示・自動スキップ）");
+
+  /* b の失敗 → 上流へ */
+  TP.transcodeMode = "fail";
+  t = mkVideo(); t.v.src = alac; t.v.dispatchEvent(new Event("error"));
+  await tick(); await tick();
+  assert(t.up() === 1, "b：変換できなければ上流へ error（自動スキップ）");
+
+  /* b：長すぎる曲はプレイヤーではネイティブへ */
+  TP.transcodeMode = "too_long"; TP.calls.length = 0;
+  globalThis._trkMediaPlayerMode = true;
+  t = mkVideo(); t.v.src = alac; t.v.dispatchEvent(new Event("error"));
+  await tick(); await tick();
+  assert(TP.calls.some(c => c[0] === "load" && c[1] === "content://x/alac.m4a"), "b：30分を超える曲はプレイヤーではネイティブで鳴らす");
+
+  /* a：プレイヤーではネイティブで直接 */
+  T.setUnplayableMode("native"); TP.calls.length = 0; TP.transcodeMode = "ok";
+  t = mkVideo(); t.v.src = alac; t.v.dispatchEvent(new Event("error"));
+  await tick();
+  assert(TP.calls.some(c => c[0] === "load") && !TP.calls.some(c => c[0] === "transcode"), "a：プレイヤーでは変換せずネイティブで再生");
+  /* a でもゲーム中（プレイヤー外）は変換 */
+  globalThis._trkMediaPlayerMode = false; TP.calls.length = 0;
+  t = mkVideo(); t.v.src = alac; t.v.dispatchEvent(new Event("error"));
+  await tick();
+  assert(TP.calls.some(c => c[0] === "transcode"), "a を選んでもゲーム中は変換（譜面の同期のため）");
+  T.setUnplayableMode("convert");
+  delete globalThis._trkMediaPlayerMode;
+
+  /* 変換中に別の曲へ → 取り消し */
+  TP.calls.length = 0;
+  let slowResolve;
+  const origTranscode = TP.transcode;
+  TP.transcode = function (a) { this.calls.push(["transcode", a.uri]); return new Promise(r => { slowResolve = r; }); };
+  t = mkVideo(); t.v.src = alac; t.v.dispatchEvent(new Event("error"));
+  await tick();
+  t.v.src = "https://localhost/trk-file?u=" + encodeURIComponent("content://x/ok.mp3");
+  assert(TP.calls.some(c => c[0] === "cancelTranscode"), "変換中に曲が変わったら変換を取り消す");
+  slowResolve({ uri: "file:///late.wav" }); await tick();
+  assert(!t.rec.src.some(x => String(x).includes("late.wav")), "遅れて届いた変換結果は使わない");
+  TP.transcode = origTranscode;
+
+  /* 端末の曲以外（blob:）・読み込み失敗（code 2）は触らない */
+  t = mkVideo(); t.v.src = "blob:https://localhost/x"; t.v.dispatchEvent(new Event("error"));
+  assert(t.up() === 1, "端末の曲以外は上流へそのまま");
+
+  /* 戻るボタン */
+  assert(typeof globalThis.TrkNativeBack === "function", "TrkNativeBack を公開（MainActivity が呼ぶ）");
+  assert(globalThis.TrkNativeBack() === false, "閉じるものが無ければ false（アプリを後ろへ・再生継続）");
+  globalThis.core = { phase: "playing" };
+  assert(globalThis.TrkNativeBack() === true, "ゲーム中は一時停止して true");
+  globalThis.core = { phase: "paused" };
+  assert(globalThis.TrkNativeBack() === false, "一時停止中は勝手に再開せず後ろへ");
+  let closed = 0;
+  globalThis.core = { phase: "title", screen: "settings", closeSettings() { closed++; } };
+  assert(globalThis.TrkNativeBack() === true && closed === 1, "設定画面は閉じる");
+  delete globalThis.core;
+
+  /* 端末の曲（MediaStore の仮想フォルダー） */
+  const dev = { kind: "directory", name: "端末の曲", __trkNativeDir: "trk-media:audio", __trkNativePath: "端末の曲" };
+  const names = [];
+  for await (const e of dev.values()) names.push(e.kind + ":" + e.name);
+  assert(names.includes("directory:Music") && names.includes("directory:Download"), "端末の曲の下に Music・Download");
+  const dl = await dev.getDirectoryHandle("Download");
+  const dlFiles = [];
+  for await (const e of dl.values()) dlFiles.push(e);
+  assert(dlFiles.length === 1 && dlFiles[0].__trkNativeFileEntry.uri === "content://media/external/audio/media/2", "Download の曲が content://media の URI で出る");
+  assert(await dev.queryPermission({ mode: "read" }) === "granted", "許可済みなら granted（再起動後も無確認で読む）");
+  Capacitor.Plugins.TrkLibrary.granted = false;
+  assert(await dev.queryPermission({ mode: "read" }) !== "granted", "許可を外されたら granted を返さない（再案内へ）");
+  Capacitor.Plugins.TrkLibrary.granted = true;
+  const saf = { kind: "directory", name: "X", __trkNativeDir: "content://tree/x", __trkNativePath: "X" };
+  assert(await saf.queryPermission({ mode: "read" }) === "granted", "SAF のフォルダーは従来どおり granted");
+  assert(typeof T.addDeviceMusic === "function" && !("addDownloadFolder" in T), "「Download を追加」は「端末の曲」へ置き換え");
+
+  /* アプリで開く＝一時の曲 */
+  const got = [];
+  globalThis.window.Trk = Object.assign(globalThis.window.Trk || {}, { library: { async addSongFiles(list) { got.push(...list); } } });
+  const n = await T.handleOpenWith([{ uri: "content://com.android.providers.downloads.documents/document/9", name: "c.flac", size: 16, mime: "", persistent: false }]);
+  assert(n === 1 && got[0].name === "🕘 c.flac" && got[0].__trkNativeFile.startsWith("content://") && got[0].type === "audio/flac", "アプリで開く：🕘 付きの一時の曲として追加（MIME は拡張子で補完）");
+  assert(URL.createObjectURL(got[0]).includes("/trk-file?"), "一時の曲も /trk-file で再生");
+
+  /* ネイティブ側（ソース確認） */
+  const jdir = join(root, "android", "app", "src", "main", "java", "com", "trk", "agrg");
+  const mainJ = readFileSync(join(jdir, "MainActivity.java"), "utf8");
+  assert(/OnBackPressedCallback/.test(mainJ) && /moveTaskToBack\(true\)/.test(mainJ) && /TrkNativeBack/.test(mainJ), "戻る：JS で1つ閉じ、無ければ後ろへ");
+  assert(/FLAG_DEBUGGABLE/.test(mainJ) && !/setWebContentsDebuggingEnabled\(true\)/.test(mainJ), "WebView のデバッグは debug ビルドだけ");
+  assert(/registerPlugin\(TrkLibraryPlugin\.class\)/.test(mainJ), "TrkLibraryPlugin を登録");
+  const clientJ = readFileSync(join(jdir, "TrkFileWebViewClient.java"), "utf8");
+  assert(/onRenderProcessGone[\s\S]*recreate\(\)[\s\S]*return true/.test(clientJ), "描画プロセス落ち：WebView を外して作り直す（アプリは落とさない）");
+  const svcJ = readFileSync(join(jdir, "TrkMediaService.java"), "utf8");
+  assert(/ACTION_AUDIO_BECOMING_NOISY/.test(svcJ) && /unregisterReceiver\(noisyReceiver\)/.test(svcJ), "イヤホンが外れたら一時停止");
+  const pcmJ = readFileSync(join(jdir, "TrkPcmTranscoder.java"), "utf8");
+  assert(/implements AudioSink/.test(pcmJ) && /buildAudioSink/.test(pcmJ) && /MAX_DURATION_MS = 30L/.test(pcmJ), "PCM 変換：AudioSink を差し替えて実時間より速く WAV へ");
+  const manifest = readFileSync(join(root, "android", "app", "src", "main", "AndroidManifest.xml"), "utf8");
+  assert(/android.intent.action.VIEW/.test(manifest) && /android.intent.action.SEND_MULTIPLE/.test(manifest), "manifest：アプリで開く・共有の intent-filter");
+  assert(/allowBackup="false"/.test(manifest) && /dataExtractionRules/.test(manifest), "manifest：バックアップ・端末間移行で外へ出さない");
+  const filesJ = readFileSync(join(jdir, "TrkFilesPlugin.java"), "utf8");
+  assert(!/public void addDownloadFolder/.test(filesJ), "動かない addDownloadFolder は削除");
+}
 
 console.log(failed ? `\n${failed} test(s) FAILED` : "\nall tests passed");
 process.exit(failed ? 1 : 0);

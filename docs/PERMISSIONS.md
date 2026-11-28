@@ -38,7 +38,8 @@
 | `READ_EXTERNAL_STORAGE` | Play 段（Android 12 以下） | 初回1回 | 同上 | 旧世代の外部ストレージ |
 | `POST_NOTIFICATIONS` | 全段 | 初回の再生開始時（通知が要るタイミングで） | 同上（一度許可すれば自動） | メディア通知・ロック画面操作 |
 | SAF ツリー許可（`takePersistableUriPermission`） | 全段の**代替・併用** | フォルダ選択の1回 | **永続して聞き直さない** | フォルダ単位の共有（上流 UI 互換） |
-| Download フォルダの読み取り（M3-P2.2） | 全段 | 設定「共有フォルダ」の「📥 Download を追加」1回（`TrkFiles.addDownloadFolder` が端末次第で**タップ0回**。弾れた場合のみピッカー1回） | **永続して聞き直さない**（永続付与または startIn=downloads のピッカーで `takePersistableUriPermission`） | Download 内の曲・動画を共有フォルダとして読む |
+| 端末の曲（Music・Download）の読み取り（2026-11-28 決定1） | 全段 | 初回の案内「🎵 読み込む」または共有フォルダ欄「🎵 端末の曲」のタップ時に1回（`READ_MEDIA_AUDIO`／`READ_MEDIA_VIDEO`、12 以下は `READ_EXTERNAL_STORAGE`。`TrkLibraryPlugin`） | **聞き直さない**（起動時に黙って確認。設定で外されたときだけ再案内） | MediaStore で Music・Download の曲を読む。旧「📥 Download を追加」（SAF・タップ0回）は Android 11 以上で Download を選べず SecurityException になるため削除 |
+| 「アプリで開く」／共有で受けた曲（決定2） | 全段 | 確認なし（送り手が付けた一時的な URI 許可） | — | 保存しない「一時の曲」（🕘）。アプリを閉じると一覧から消える |
 
 ### C. 明示的に使わないもの
 
