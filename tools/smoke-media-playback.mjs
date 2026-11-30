@@ -54,10 +54,40 @@ try {
     dv.setUint16(34, 16, true); w(36, 'data'); dv.setUint32(40, n * 2, true);
     await window.Trk.library.addSongFiles([new File([buf], 'smoke-silence.wav', { type: 'audio/wav' })]);
     await sleep(300);
-    document.getElementById('mediaOpenBtn').click();
-    await sleep(200);
     const songs = window.Trk.library.allSongs();
     const it = songs.find(s => /smoke-silence/.test(`${s.title || ''} ${s.base || ''} ${s.name || ''}`)) || songs[songs.length - 1];
+    // Fresh session: select from the library without ever opening the player.
+    await window.Trk.library.selectSong(it);
+    await sleep(1200);
+    const initialVideo = window.Trk.core.video;
+    if (initialVideo.paused) await initialVideo.play();
+    await sleep(300);
+    const hideBeforeOpen = h => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: h });
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: h ? 'hidden' : 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    const outsideScreens = {};
+    for (const screen of ['library', 'study', 'settings']) {
+      if (screen === 'study') window.TrkStudyRoom.open();
+      if (screen === 'settings') window.Trk.core.openSettings();
+      await sleep(200);
+      const actuallyOpen = screen === 'study' ? window.TrkStudyRoom.isOpen()
+        : screen === 'settings' ? !document.getElementById('settingsScreen').hidden
+        : !document.getElementById('selectScreen').hidden;
+      hideBeforeOpen(true); await sleep(300);
+      window.TrkMediaDispatch('toggle', {}); await sleep(600);
+      const paused = initialVideo.paused;
+      const at = initialVideo.currentTime;
+      window.TrkMediaDispatch('toggle', {}); await sleep(600);
+      outsideScreens[screen] = { actuallyOpen, paused, resumed: !initialVideo.paused, position: initialVideo.currentTime >= at - 0.5 };
+      hideBeforeOpen(false);
+      if (screen === 'study') window.TrkStudyRoom.close();
+      if (screen === 'settings') window.Trk.core.closeSettings();
+      await sleep(300);
+    }
+    document.getElementById('mediaOpenBtn').click();
+    await sleep(200);
     await window.TrkMediaPlayer.play(it, true);
     await sleep(1500);
     const v = window.Trk.core.video;
@@ -68,7 +98,7 @@ try {
       Object.defineProperty(document, 'visibilityState', { configurable: true, value: h ? 'hidden' : 'visible' });
       document.dispatchEvent(new Event('visibilitychange'));
     };
-    const out = { started: !v.paused, wrapperName: v.pause.name };
+    const out = { started: !v.paused, wrapperName: v.pause.name, outsideScreens };
     /* A single-button headset toggle must alternate, not depend on delayed native state. */
     window.TrkMediaDispatch('toggle', {}); await sleep(900);
     out.togglePaused = v.paused;
@@ -118,10 +148,27 @@ try {
     window.TrkMediaDispatch('toggle', {}); await sleep(600);
     out.outsideToggleResumed = !v.paused;
     hide(false);
+    // Title playback must work even if the upstream handlers are removed.
+    navigator.mediaSession.setActionHandler('play', null);
+    navigator.mediaSession.setActionHandler('pause', null);
+    hide(true);
+    window.TrkMediaDispatch('toggle', {}); await sleep(600);
+    out.noHandlerPause = v.paused;
+    window.TrkMediaDispatch('play', {}); await sleep(600);
+    out.noHandlerPlay = !v.paused;
+    window.TrkMediaDispatch('pause', {}); await sleep(600);
+    out.noHandlerExplicitPause = v.paused;
+    hide(false);
     out.positions = window.__mediaStates.filter(s => s.position && s.position.duration === 30).length;
     v.pause();
     return out;
   });
+  for (const [screen, result] of Object.entries(r.outsideScreens)) {
+    assert.deepEqual(result, { actuallyOpen: true, paused: true, resumed: true, position: true }, `${screen} background toggle before opening player`);
+  }
+  assert.equal(r.noHandlerPause, true, 'title toggle pauses without an upstream handler');
+  assert.equal(r.noHandlerPlay, true, 'title play resumes without an upstream handler');
+  assert.equal(r.noHandlerExplicitPause, true, 'title pause works without an upstream handler');
   assert.equal(r.started, true, 'playback started');
   assert.equal(r.togglePaused, true, 'headset toggle pauses in foreground');
   assert.equal(r.toggleResumed, true, 'headset toggle resumes in foreground');

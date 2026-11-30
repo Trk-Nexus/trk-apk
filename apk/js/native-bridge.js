@@ -391,6 +391,24 @@
         if (!video) { console.info("[trk-media] toggle ignored (no player)"); return; }
         action = core.phase === "paused" || video.paused || video.ended ? "play" : "pause";
       }
+      // Outside the player, the shared title/preview element owns playback even
+      // when the player overlay's Media Session handlers have not been installed
+      // (or have been replaced). Do not route these commands through overlay UI.
+      // Game phases and the player itself still use upstream handlers.
+      const core = coreNow();
+      const video = core && core.video;
+      if ((action === "play" || action === "pause") && core && core.phase === "title"
+          && window._trkMediaPlayerMode !== true && video) {
+        try {
+          console.info("[trk-media] dispatch", action, "(shared title player)");
+          if (action === "pause") video.pause();
+          else {
+            wakeAudioContexts();
+            Promise.resolve(video.play()).catch(e => console.warn("[trk-media] play failed", e && e.name));
+          }
+        } catch (e) { console.warn("[trk-media] title action failed", action, e); }
+        return;
+      }
       const fn = handlers.get(action);
       /* 2026-11-30：実機の切り分け用（adb logcat の chromium タグに出る）。1操作1行。 */
       try {
