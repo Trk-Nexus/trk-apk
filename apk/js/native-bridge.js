@@ -40,6 +40,27 @@
     document.documentElement.dataset.trkNative = available ? "on" : "off";
   } catch (_) {}
 
+  /* APK-only interaction preferences. Available before the upstream UI scripts. */
+  const uiPrefKeys = { holdSeek: "trk_apk_media_hold_seek", effectsNow: "trk_apk_effects_now", compactEffects: "trk_apk_compact_effects" };
+  const uiPrefs = { holdSeek: false, effectsNow: true, compactEffects: false };
+  for (const key of Object.keys(uiPrefs)) {
+    try {
+      const value = localStorage.getItem(uiPrefKeys[key]);
+      if (value === "1" || value === "0") uiPrefs[key] = value === "1";
+    } catch (_) { /* defaults */ }
+  }
+  window.TrkApkUiPrefs = Object.freeze({
+    get holdSeek() { return uiPrefs.holdSeek; },
+    get effectsNow() { return uiPrefs.effectsNow; },
+    get compactEffects() { return uiPrefs.compactEffects; },
+    set(key, value) {
+      if (!Object.prototype.hasOwnProperty.call(uiPrefs, key)) return;
+      uiPrefs[key] = !!value;
+      try { localStorage.setItem(uiPrefKeys[key], value ? "1" : "0"); } catch (_) { /* noop */ }
+      try { window.dispatchEvent(new Event("trk-apk-ui-prefs")); } catch (_) { /* noop */ }
+    }
+  });
+
   /* ================= 裏での再生の設定（APK だけ。どれも既定 ON） =================
    * 2026-11-30 改：1つだった設定を3つに分けた。
    *   background … 裏画面（ホーム・他のアプリ）でも鳴らし続ける（従来のキーをそのまま使う）
@@ -390,6 +411,24 @@
         const video = core && core.video;
         if (!video) { console.info("[trk-media] toggle ignored (no player)"); return; }
         action = core.phase === "paused" || video.paused || video.ended ? "play" : "pause";
+      }
+      // Outside the player, the shared title/preview element owns playback even
+      // when the player overlay's Media Session handlers have not been installed
+      // (or have been replaced). Do not route these commands through overlay UI.
+      // Game phases and the player itself still use upstream handlers.
+      const core = coreNow();
+      const video = core && core.video;
+      if ((action === "play" || action === "pause") && core && core.phase === "title"
+          && window._trkMediaPlayerMode !== true && video) {
+        try {
+          console.info("[trk-media] dispatch", action, "(shared title player)");
+          if (action === "pause") video.pause();
+          else {
+            wakeAudioContexts();
+            Promise.resolve(video.play()).catch(e => console.warn("[trk-media] play failed", e && e.name));
+          }
+        } catch (e) { console.warn("[trk-media] title action failed", action, e); }
+        return;
       }
       const fn = handlers.get(action);
       /* 2026-11-30：実機の切り分け用（adb logcat の chromium タグに出る）。1操作1行。 */

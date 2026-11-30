@@ -266,6 +266,17 @@
         backgroundRows.push(row);
       }
       const backgroundHint = el("div", "hint", "OFFにした場面では一時停止します。戻っても自動では再開しません。ゲーム中は従来どおり止まります。");
+      const interactionRows = [];
+      for (const [name, id, text] of [
+        ["holdSeek", "trkApkHoldSeek", " プレイヤーの全画面で長押しによる巻き戻し・早送りを使う（既定OFF）"],
+        ["effectsNow", "trkApkEffectsNow", " 通常のエフェクトタブに曲名と再生／一時停止ボタンを表示（既定ON）"]
+      ]) {
+        const row = el("div", "trkApkRow"), label = el("label", ""), input = el("input", "");
+        input.type = "checkbox"; input.id = id;
+        input.checked = !!(window.TrkApkUiPrefs && window.TrkApkUiPrefs[name]);
+        input.addEventListener("change", () => window.TrkApkUiPrefs && window.TrkApkUiPrefs.set(name, input.checked));
+        label.append(input, document.createTextNode(text)); row.append(label); interactionRows.push(row);
+      }
       const hint = el("div", "hint");
       hint.id = "trkApkUxHint";
       const fileRow = el("div", "trkApkRow");
@@ -288,7 +299,7 @@
         presetStatus.textContent = res.out.map(x => x.text).join(" ");
       });
       presetRow.append(presetButton, presetStatus);
-      wrap.append(...backgroundRows, backgroundHint, orientRow, swipeRow, hint, fileRow, presetRow);
+      wrap.append(...backgroundRows, backgroundHint, ...interactionRows, orientRow, swipeRow, hint, fileRow, presetRow);
       box.insertAdjacentElement("afterend", wrap);
       setSwipe(swipeMode, true);
       updateHints();
@@ -379,6 +390,11 @@
 
   function start() {
     installSwipe();
+    const compact = typeof document.getElementById === "function" ? document.getElementById("trkApkCompactEffects") : null;
+    if (compact && window.TrkApkUiPrefs) {
+      compact.checked = window.TrkApkUiPrefs.compactEffects;
+      compact.addEventListener("change", () => window.TrkApkUiPrefs.set("compactEffects", compact.checked));
+    }
     injectSettings();
     injectLibraryButton();
     hookUpstream();
