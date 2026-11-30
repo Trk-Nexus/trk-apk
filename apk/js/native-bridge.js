@@ -40,28 +40,123 @@
     document.documentElement.dataset.trkNative = available ? "on" : "off";
   } catch (_) {}
 
-  /* APK プレイヤーのみ。画面オフ/ホーム移動では既定で再生を続ける。
-     上流 fx-dock の capture handler がイベントを止める場合もあるため、
-     「裏で停止」はその handler より先に同じ video を停止する。自動再開はしない。 */
-  const backgroundKey = "trk_apk_background_playback";
-  let backgroundPlayback = true;
-  try { backgroundPlayback = localStorage.getItem(backgroundKey) !== "pause"; } catch (_) {}
+  /* ================= 裏での再生の設定（APK だけ。どれも既定 ON） =================
+   * 2026-11-30 改：1つだった設定を3つに分けた。
+   *   background … 裏画面（ホーム・他のアプリ）でも鳴らし続ける（従来のキーをそのまま使う）
+   *   screenOff  … 画面が消えても（自動スリープ・電源ボタン）鳴らし続ける
+   *   outside    … プレイヤー画面を閉じて流している曲（タイトル画面の続き再生・プレビュー）にも当てる
+   * ゲーム中（タイトル以外）は従来どおり止まる（記録のため）。
+   * 隠れた理由（裏画面か画面オフか）は TrkDisplay の画面状態で見分ける。visibilitychange の時点では
+   * 画面オフの知らせがまだ届いていないことがあるので、どちらかが ON なら一旦止めず、
+   * 画面状態を問い合わせてから、許されていない方なら一時停止する（自動では再開しない）。 */
+  const BG_KEYS = Object.freeze({
+    background: "trk_apk_background_playback",
+    screenOff: "trk_apk_screenoff_playback",
+    outside: "trk_apk_background_outside_player"
+  });
+  const bgPrefs = { background: true, screenOff: true, outside: true };
+  for (const k of Object.keys(BG_KEYS)) {
+    try { bgPrefs[k] = localStorage.getItem(BG_KEYS[k]) !== "pause"; } catch (_) { /* noop */ }
+  }
+  let screenOn = true;
+  let screenCheck = 0;
+  let screenCheckPending = false;
+  function displayPlugin() {
+    try { const c = window.Capacitor; return (c && c.Plugins && c.Plugins.TrkDisplay) || null; } catch (_) { return null; }
+  }
+  function coreNow() {
+    try { return (window.Trk && window.Trk.core) || null; } catch (_) { return null; }
+  }
+  /* 対象の場面か：プレイヤー画面が開いている／（outside が ON で）タイトル画面で曲が読み込まれている・鳴っている */
+  function bgInScope() {
+    if (window._trkMediaPlayerMode === true) return true;
+    if (!bgPrefs.outside) return false;
+    const c = coreNow();
+    if (!c || c.phase !== "title" || !c.video) return false;
+    try { return !!(c.videoReady || !c.video.paused); } catch (_) { return false; }
+  }
+  function bgAllowed(isScreenOff) { return isScreenOff ? bgPrefs.screenOff : bgPrefs.background; }
+  /* 上流の「隠れたら止める」を飛ばしてよいか（ステージングで差し込んだ条件から同期で呼ばれる） */
+  function bgKeepPlaying() {
+    if (!available || !bgInScope()) return false;
+    if (typeof document !== "undefined" && document.hidden) {
+      return displayPlugin() ? (bgPrefs.background || bgPrefs.screenOff) : bgAllowed(!screenOn);
+    }
+    return bgPrefs.background || bgPrefs.screenOff;
+  }
+  function bgPauseNow(why) {
+    try {
+      const c = coreNow();
+      const video = c && c.video;
+      if (video && !video.paused) {
+        console.info("[trk-media] background setting pauses playback (" + why + ")");
+        video.pause();
+      }
+    } catch (_) { /* noop */ }
+  }
+  /* 隠れている間に、許されていない理由（裏画面／画面オフ）なら止める */
+  function bgEnforce() {
+    if (!available || typeof document === "undefined" || !document.hidden || !bgInScope()) return;
+    if (!bgPrefs.background && !bgPrefs.screenOff) {
+      screenCheck++; screenCheckPending = false;
+      bgPauseNow("both off"); return;
+    }
+    const d = displayPlugin();
+    if (!d || typeof d.getScreenState !== "function") {
+      screenCheck++; screenCheckPending = false;
+      if (!bgAllowed(!screenOn)) bgPauseNow(screenOn ? "background off" : "screen-off off");
+      return;
+    }
+    const check = ++screenCheck;
+    screenCheckPending = true;
+    const failed = () => {
+      if (check !== screenCheck) return;
+      screenCheckPending = false;
+      // If the reason is unknown, do not silently bypass an explicit opt-out.
+      if (document.hidden && bgInScope() && (!bgPrefs.background || !bgPrefs.screenOff)) bgPauseNow("screen state unavailable");
+    };
+    try {
+      Promise.resolve(d.getScreenState()).then(st => {
+        if (check !== screenCheck) return;
+        if (!st || typeof st.interactive !== "boolean") { failed(); return; }
+        screenCheckPending = false;
+        screenOn = st.interactive;
+        if (document.hidden && bgInScope() && !bgAllowed(!screenOn)) bgPauseNow(screenOn ? "background off" : "screen-off off");
+      }).catch(failed);
+    } catch (_) { failed(); }
+  }
   window.TrkApkBackground = Object.freeze({
-    get enabled() { return backgroundPlayback; },
-    setEnabled(enabled) {
-      backgroundPlayback = !!enabled;
-      try { localStorage.setItem(backgroundKey, backgroundPlayback ? "continue" : "pause"); } catch (_) {}
+    /* 互換：従来の1つの設定＝裏画面 */
+    get enabled() { return bgPrefs.background; },
+    setEnabled(enabled) { this.set("background", enabled); },
+    get prefs() { return Object.assign({}, bgPrefs); },
+    set(name, enabled) {
+      if (!Object.prototype.hasOwnProperty.call(BG_KEYS, name)) return;
+      bgPrefs[name] = !!enabled;
+      try { localStorage.setItem(BG_KEYS[name], bgPrefs[name] ? "continue" : "pause"); } catch (_) { /* noop */ }
     },
-    keepPlaying() { return available && backgroundPlayback && window._trkMediaPlayerMode === true; }
+    get screenOn() { return screenOn; },
+    keepPlaying: bgKeepPlaying,
+    enforce: bgEnforce
   });
   if (available && typeof document.addEventListener === "function") {
+    /* capture＝上流 fx-dock のアンテナ（後続を止めることがある）より先に受ける */
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden || backgroundPlayback || window._trkMediaPlayerMode !== true) return;
-      try {
-        const video = window.Trk && window.Trk.core && window.Trk.core.video;
-        if (video && !video.paused) video.pause();
-      } catch (_) { /* noop */ }
+      if (document.hidden) bgEnforce();
+      else { screenCheck++; screenCheckPending = false; }
     }, true);
+    try {
+      const d = displayPlugin();
+      if (d && typeof d.addListener === "function") {
+        Promise.resolve(d.addListener("screen", st => {
+          if (!st || typeof st.interactive !== "boolean") return;
+          // A broadcast supersedes any older in-flight getScreenState result.
+          screenCheck++; screenCheckPending = false;
+          screenOn = st.interactive;
+          if (document.hidden && bgInScope() && !bgAllowed(!screenOn)) bgPauseNow(screenOn ? "background off" : "screen-off off");
+        })).catch(() => {});
+      }
+    } catch (_) { /* noop */ }
   }
 
   /* ================= M2.5: Service Worker の無効化 =================
@@ -289,6 +384,11 @@
     /* ネイティブ→JS（通知・ロック画面・Bluetooth の操作の受け口） */
     window.TrkMediaDispatch = function (action, data) {
       const fn = handlers.get(action);
+      /* 2026-11-30：実機の切り分け用（adb logcat の chromium タグに出る）。1操作1行。 */
+      try {
+        const v = document.getElementById && document.getElementById("video");
+        console.info("[trk-media] dispatch", action, v ? (v.paused ? "paused" : "playing") + " t=" + (Number(v.currentTime) || 0).toFixed(1) : "-", fn ? "" : "(no handler)");
+      } catch (_) { /* noop */ }
       if (!fn) return;
       try {
         fn(data || {});
@@ -296,6 +396,40 @@
         try { console.warn("[trk] media action failed:", action, e); } catch (_) { /* noop */ }
       }
     };
+
+    /* 2026-11-30：OS 側（通知・ロック画面・Bluetooth）へ渡す再生状態と位置は、
+       #video 要素そのものの出来事から決める。ブラウザーは要素を見て自分でそうしているが、
+       このシムは上流が書いた値しか知らない。上流がそれを書くのはプレイヤー画面が開いている間の
+       renderMedia() だけなので、プレイヤーを閉じて鳴らしている曲・ゲーム・ネイティブ再生では
+       位置が古いまま（多くは 0 秒）になり、一時停止した瞬間にロック画面のバーが曲の頭へ戻って見えた。
+       位置は状態より先に送る（ネイティブは状態が変わったときの位置で PlaybackState を作る）。 */
+    function attachElementTruth(v) {
+      if (!v || v.__trkTruth || typeof v.addEventListener !== "function") return false;
+      v.__trkTruth = true;
+      const pushPos = () => {
+        try {
+          const d = Number(v.duration);
+          if (!(d > 0) || !isFinite(d)) return;
+          const rate = Number(v.playbackRate) || 1;
+          const p = Math.max(0, Math.min(d, Number(v.currentTime) || 0));
+          positionState = { duration: d, position: p, playbackRate: rate };
+          callState({ position: { duration: d, position: p, playbackRate: rate } });
+        } catch (_) { /* noop */ }
+      };
+      const setState = st => { try { shim.playbackState = st; } catch (_) { /* noop */ } };
+      v.addEventListener("play", () => { pushPos(); setState("playing"); });
+      v.addEventListener("playing", () => { pushPos(); setState("playing"); });
+      v.addEventListener("pause", () => { pushPos(); setState("paused"); });
+      v.addEventListener("ended", () => { pushPos(); setState("paused"); });
+      for (const t of ["seeked", "ratechange", "durationchange", "loadedmetadata"]) v.addEventListener(t, pushPos);
+      return true;
+    }
+    function attachElementTruthNow() {
+      try { return attachElementTruth(document.getElementById && document.getElementById("video")); } catch (_) { return false; }
+    }
+    if (typeof document !== "undefined" && document && !attachElementTruthNow() && typeof document.addEventListener === "function") {
+      document.addEventListener("DOMContentLoaded", attachElementTruthNow, { once: true });
+    }
 
     /* 診断・テスト用の覗き見口 */
     window.__trkMediaShim = {
@@ -943,6 +1077,7 @@
       return o.play ? o.play.call(v) : Promise.resolve();
     };
     v.pause = function () {
+      bgKeep.askedAt = Date.now();               /* 2026-11-30：アプリが頼んだ一時停止（裏の見張りは手を出さない） */
       if (fac.active) {
         fac.playing = false;
         try { const p = trkPlayerPlugin(); p && Promise.resolve(p.pause({})).catch(() => {}); } catch (_) { /* noop */ }
@@ -956,6 +1091,8 @@
       () => (fac.active ? fac.pos : (o.currentTime && o.currentTime.get ? o.currentTime.get.call(v) : 0)),
       (val) => {
         const t = Math.max(0, Number(val) || 0);
+        bgKeep.userSeekAt = Date.now();            /* 2026-11-30：アプリのシーク（頭へ戻す・続きから）は位置の見張りの対象外 */
+        if (t < 1) bgKeep.pausePos = 0;
         if (fac.active) {
           fac.pos = t; fac.ended = false;
           try { const p = trkPlayerPlugin(); p && Promise.resolve(p.seek({ seconds: t })).catch(() => {}); } catch (_) { /* noop */ }
@@ -993,9 +1130,96 @@
       return installVideoFacadeOn(el);
     } catch (_) { return false; }
   }
+  /* ================= 2026-11-30：裏での再生の見張り・位置の見張り =================
+   * askedAt   … アプリ（上流）が pause() を呼んだ時刻。これ以外の一時停止は「アプリが頼んでいない」。
+   * pausePos  … 一時停止した位置。再開したのに要素が頭（1秒未満）から鳴り出したら、ここへ戻す。
+   *             WebView は裏で止まっている再生を内部で解放し、再開時に読み直すことがある。
+   *             そのとき位置を失うと、利用者には「一時停止で曲が最初に戻った」と見える。
+   *             アプリ自身のシーク（頭から・続きから・巻き戻し）は currentTime の setter で分かるので除く。
+   * tries     … 裏での再開を試した時刻（60秒に3回まで）。 */
+  const bgKeep = { askedAt: -1e9, userSeekAt: -1e9, pausePos: 0, pauseSrc: "", tries: [] };
+  const BG_KEEP = Object.freeze({ askedMs: 600, retryMs: 300, windowMs: 60000, maxTries: 3, restoreMinSec: 2, seekGraceMs: 1500 });
+
+  function bgKeepWanted() {
+    try {
+      return !!(window.TrkApkBackground && window.TrkApkBackground.keepPlaying()
+        && !screenCheckPending && bgAllowed(!screenOn));
+    } catch (_) { return false; }
+  }
+  function audioContexts() {
+    const out = [];
+    try { const ac = window.Trk && window.Trk.media && window.Trk.media.audioCtx; if (ac) out.push(ac); } catch (_) { /* noop */ }
+    try { const fx = window.TrkFX; if (fx && typeof fx.context === "function") { const ac = fx.context(); if (ac && out.indexOf(ac) < 0) out.push(ac); } } catch (_) { /* noop */ }
+    return out;
+  }
+  function wakeAudioContexts() {
+    for (const ac of audioContexts()) {
+      try { if (ac.state === "suspended" && typeof ac.resume === "function") Promise.resolve(ac.resume()).catch(() => {}); } catch (_) { /* noop */ }
+    }
+  }
+  /* 上流 audio-keep.js は「画面が隠れているときは再開しない」。APK で裏でも鳴らす設定のときだけ、
+     アプリが頼んでいない一時停止をここで1回ずつ立て直す（利用者・着信・イヤホン切断の停止は
+     どれも pause() を通るので askedAt が立ち、ここでは触らない）。 */
+  function onElementPauseForKeep(v) {
+    try {
+      if (v.ended) { bgKeep.pausePos = 0; return; }
+      const t = Number(v.currentTime) || 0;
+      if (t >= BG_KEEP.restoreMinSec) { bgKeep.pausePos = t; bgKeep.pauseSrc = String(v.currentSrc || v.src || ""); }
+      if (Date.now() - bgKeep.askedAt < BG_KEEP.askedMs) return;
+      if (!document.hidden || !bgKeepWanted()) return;
+      const now = Date.now();
+      bgKeep.tries = bgKeep.tries.filter(x => now - x < BG_KEEP.windowMs);
+      if (bgKeep.tries.length >= BG_KEEP.maxTries) { console.info("[trk-media] unexpected pause while hidden; retry budget used"); return; }
+      bgKeep.tries.push(now);
+      console.info("[trk-media] unexpected pause while hidden; resuming at t=" + t.toFixed(1));
+      setTimeout(() => {
+        if (!document.hidden || !v.paused || v.ended || Date.now() - bgKeep.askedAt < BG_KEEP.askedMs || !bgKeepWanted()) return;
+        wakeAudioContexts();
+        try { Promise.resolve(v.play()).catch(e => console.info("[trk-media] resume while hidden failed", e && e.name)); } catch (_) { /* noop */ }
+      }, BG_KEEP.retryMs);
+    } catch (_) { /* noop */ }
+  }
+  function onElementPlayingForKeep(v) {
+    try {
+      const saved = bgKeep.pausePos;
+      bgKeep.pausePos = 0;
+      if (!(saved >= BG_KEEP.restoreMinSec)) return;
+      if (Date.now() - bgKeep.userSeekAt < BG_KEEP.seekGraceMs) return;
+      if (String(v.currentSrc || v.src || "") !== bgKeep.pauseSrc) return;
+      const t = Number(v.currentTime) || 0;
+      if (t >= 1) return;
+      console.info("[trk-media] playback restarted from the top after pause; restoring t=" + saved.toFixed(1));
+      v.currentTime = saved;
+    } catch (_) { /* noop */ }
+  }
+  function attachKeep(v) {
+    if (!v || v.__trkKeep || typeof v.addEventListener !== "function") return false;
+    v.__trkKeep = true;
+    v.addEventListener("pause", () => onElementPauseForKeep(v));
+    v.addEventListener("playing", () => onElementPlayingForKeep(v));
+    v.addEventListener("ended", () => { bgKeep.pausePos = 0; });
+    v.addEventListener("loadstart", () => { bgKeep.pausePos = 0; });   /* 曲の入れ替え・読み直しはアプリの操作 */
+    return true;
+  }
+  if (typeof document !== "undefined" && document && typeof document.addEventListener === "function") {
+    /* 裏で鳴らす設定のとき、隠れた瞬間に Web Audio（エフェクト）の出口が眠っていたら起こす */
+    document.addEventListener("visibilitychange", () => { if (document.hidden && bgKeepWanted()) wakeAudioContexts(); });
+  }
+
+  /* 2026-11-30：#video はこのスクリプトより前にあるので、すぐに付ける。
+     以前は DOMContentLoaded まで待っていたため、後から読み込まれる上流 audio-keep.js が包んだ
+     play()/pause() をこの外装が上書きしていた。すると audio-keep は「アプリが頼んだ一時停止」を
+     見分けられず、画面に出ている間は一時停止を 0.25 秒後に勝手に再開し、裏で一時停止した曲も
+     画面に戻ったとたんに鳴り出していた。先に付ければ audio-keep が外装ごと包む（順番：audio-keep → 外装）。 */
+  function installVideoFacadeAndKeep() {
+    const ok = installVideoFacade();
+    try { attachKeep(document.getElementById("video")); } catch (_) { /* noop */ }
+    return ok;
+  }
   if (typeof document !== "undefined" && document) {
-    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", installVideoFacade, { once: true });
-    else installVideoFacade();
+    if (!installVideoFacadeAndKeep() && typeof document.addEventListener === "function") {
+      document.addEventListener("DOMContentLoaded", installVideoFacadeAndKeep, { once: true });
+    }
   }
 
   /* ================= URL.createObjectURL / revokeObjectURL のパッチ ================= */

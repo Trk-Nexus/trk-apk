@@ -15,9 +15,11 @@ export SMOKE_CHROME=/path/to/chromium
 # 必要な環境のみ: export SMOKE_CHROME_ARGS='["--no-sandbox", "--disable-dev-shm-usage"]'
 npm run smoke:upstream
 npm run smoke:mobile
+npm run smoke:playback
+npm run smoke:presets
 ```
 
-`--no-sandbox` はサンドボックス内の CI 等で必要な場合のみ使う。`smoke:upstream` は pin した上流の基準値と比較し、基準値を書き換えない。`smoke:mobile` は実 Chromium でステージング済み画面を開き、スクリプト注入順、起動、メディア状態・操作のブリッジ、スキンを確認する。ネイティブプラグインはテスト用の偽物で、通知権限の要求も模擬している。
+`--no-sandbox` はサンドボックス内の CI 等で必要な場合のみ使う。`smoke:upstream` は pin した上流の基準値と比較し、基準値を書き換えない。`smoke:mobile` は実 Chromium でステージング済み画面を開き、スクリプト注入順、起動、メディア状態・操作のブリッジ、スキンを確認する。ネイティブプラグインはテスト用の偽物で、通知権限の要求も模擬している。`smoke:playback`（2026-11-30）は無音の WAV を実際に再生し、ボタン（`TrkMediaDispatch`）での一時停止・再開、上流 `audio-keep.js` との組み合わせ、裏での立て直し、再開時に頭から鳴り出したときの位置の戻しを確認する。自動再生の制限を外す `--autoplay-policy=no-user-gesture-required` を自分で足す。
 
 GitHub Actions の `browser-smoke` は Ubuntu ランナーの `/usr/bin/google-chrome` を使用し、push / PR / 手動実行で上記を実施する。APK ビルドとは独立したジョブ。
 

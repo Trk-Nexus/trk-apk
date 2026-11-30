@@ -242,20 +242,30 @@
       }
       swipeRow.append(swipeSeg);
 
-      /* 上流のアンテナ設定とは独立した、APK プレイヤー専用の設定。 */
-      const backgroundRow = el("div", "trkApkRow");
-      const backgroundLabel = el("label", "");
-      const backgroundInput = el("input", "");
-      backgroundInput.type = "checkbox";
-      backgroundInput.id = "trkApkBackgroundPlayback";
-      backgroundInput.checked = !!(window.TrkApkBackground && window.TrkApkBackground.enabled);
-      backgroundInput.addEventListener("change", () => {
-        if (window.TrkApkBackground) window.TrkApkBackground.setEnabled(backgroundInput.checked);
-      });
-      backgroundLabel.append(backgroundInput, document.createTextNode(" 裏画面・画面オフでもプレイヤーの再生を続ける（既定ON）"));
-      backgroundRow.append(backgroundLabel);
-      const backgroundHint = el("div", "hint", "OFFでは裏画面や画面オフで一時停止します。戻っても自動再開しません。ゲーム中は従来どおり停止します。");
-
+      /* 上流のアンテナ設定とは独立した、APK 専用の「裏での再生」の設定（どれも既定 ON）。
+         2026-11-30：裏画面／画面オフ（自動スリープ）／プレイヤー画面の外、の3つに分けた。 */
+      const bgApi = window.TrkApkBackground;
+      const bgPrefsNow = bgApi && bgApi.prefs ? bgApi.prefs : { background: true, screenOff: true, outside: true };
+      const backgroundRows = [];
+      for (const [name, id, text] of [
+        ["background", "trkApkBackgroundPlayback", " ホーム・他のアプリに切り替えても再生を続ける（既定ON）"],
+        ["screenOff", "trkApkScreenOffPlayback", " 画面が消えても再生を続ける（自動スリープ・電源ボタン。既定ON）"],
+        ["outside", "trkApkBackgroundOutside", " プレイヤー画面を閉じて流している曲にも当てる（既定ON）"]
+      ]) {
+        const row = el("div", "trkApkRow");
+        const label = el("label", "");
+        const input = el("input", "");
+        input.type = "checkbox";
+        input.id = id;
+        input.checked = bgPrefsNow[name] !== false;
+        input.addEventListener("change", () => {
+          if (bgApi && typeof bgApi.set === "function") bgApi.set(name, input.checked);
+        });
+        label.append(input, document.createTextNode(text));
+        row.append(label);
+        backgroundRows.push(row);
+      }
+      const backgroundHint = el("div", "hint", "OFFにした場面では一時停止します。戻っても自動では再開しません。ゲーム中は従来どおり止まります。");
       const hint = el("div", "hint");
       hint.id = "trkApkUxHint";
       const fileRow = el("div", "trkApkRow");
@@ -265,7 +275,20 @@
       openBrowse.addEventListener("click", () => { openBrowser(); });
       fileRow.append(openBrowse);
 
-      wrap.append(backgroundRow, backgroundHint, orientRow, swipeRow, hint, fileRow);
+      const presetRow = el("div", "trkApkRow");
+      const presetButton = el("button", "", "🧪 テスト設定 debug trk1 を適用");
+      presetButton.type = "button";
+      presetButton.id = "trkApkPresetTrk1";
+      const presetStatus = el("div", "hint", "音量を最大にし、指定した設定を上書きして再読み込みします。CLI からも debug trk1 で呼び出せます。");
+      presetStatus.setAttribute("role", "status");
+      presetButton.addEventListener("click", () => {
+        const api = window.TrkApkPresets;
+        if (!api) { presetStatus.textContent = "プリセットを読み込めませんでした。"; return; }
+        const res = api.apply("trk1");
+        presetStatus.textContent = res.out.map(x => x.text).join(" ");
+      });
+      presetRow.append(presetButton, presetStatus);
+      wrap.append(...backgroundRows, backgroundHint, orientRow, swipeRow, hint, fileRow, presetRow);
       box.insertAdjacentElement("afterend", wrap);
       setSwipe(swipeMode, true);
       updateHints();

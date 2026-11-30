@@ -211,6 +211,22 @@ public class TrkMediaService extends Service {
         createChannel();
         session = new MediaSession(this, "trk-playback");
         session.setCallback(new MediaSession.Callback() {
+            /* 2026-11-30：実機の切り分け用。どのボタンがどの経路で届いたかを1行残す
+               （adb logcat -s Capacitor で "TrkMedia: button" を探す）。処理は既定のまま。 */
+            @Override
+            public boolean onMediaButtonEvent(Intent mediaButtonIntent) {
+                try {
+                    android.view.KeyEvent ke = mediaButtonIntent == null ? null
+                        : mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+                    if (ke != null && ke.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+                        Logger.info("TrkMedia: button " + android.view.KeyEvent.keyCodeToString(ke.getKeyCode())
+                            + " repeat=" + ke.getRepeatCount() + " state=" + SNAP.playback);
+                    }
+                } catch (Throwable ignored) {
+                }
+                return super.onMediaButtonEvent(mediaButtonIntent);
+            }
+
             @Override
             public void onPlay() {
                 dispatchJs("play", "{}");

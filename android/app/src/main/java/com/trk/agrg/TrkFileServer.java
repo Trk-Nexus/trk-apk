@@ -62,6 +62,10 @@ public final class TrkFileServer {
                 if (afd == null) return errorResponse(404, "cannot open content uri: " + target);
                 raw = afd.createInputStream();
                 total = afd.getLength(); // -1 = 不明（Range なしで全文）
+                /* 2026-11-30：長さが分からないと Range（シーク）に応えられない。WebView は裏で止めた再生を
+                   内部で解放し、再開時に止めた位置から読み直す。そのとき Range が無いと頭から読み直すしかなく、
+                   「一時停止で曲が最初に戻る」原因になる。ファイルの大きさ・プロバイダーの SIZE で補う。 */
+                if (total < 0) total = TrkFilesPlugin.sizeOf(fileUri, afd);
                 if (raw == null) return errorResponse(404, "null stream: " + target);
             } else if ("file".equals(scheme)) {
                 String path = fileUri.getPath();
@@ -135,6 +139,7 @@ public final class TrkFileServer {
         int status = 200;
         long start = 0;
         long end = total > 0 ? total - 1 : -1;
+        if (total > 0) headers.put("Accept-Ranges", "bytes");   /* 長さが分かるときだけ Range に応じられる */
         if (range != null) {
             start = range[0];
             end = range[1];
@@ -159,6 +164,7 @@ public final class TrkFileServer {
     private static WebResourceResponse headResponse(String mime, long total) {
         Map<String, String> headers = baseHeaders();
         if (total >= 0) headers.put("Content-Length", String.valueOf(total));
+        if (total > 0) headers.put("Accept-Ranges", "bytes");
         return new WebResourceResponse(mime, null, 200, "OK", headers, new ByteArrayInputStream(new byte[0]));
     }
 
@@ -174,7 +180,6 @@ public final class TrkFileServer {
     /** 共通ヘッダ（同オリジンだが念のため CORS 系も付ける＝将来の CORS fetch / WebAudio 対策） */
     private static Map<String, String> baseHeaders() {
         Map<String, String> headers = new HashMap<>();
-        headers.put("Accept-Ranges", "bytes");
         headers.put("Cache-Control", "no-store");
         headers.put("Access-Control-Allow-Origin", "*");
         headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
