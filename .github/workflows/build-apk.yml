@@ -36,6 +36,12 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      - name: Focus interruption regression tests (plain JVM)
+        run: |
+          mkdir -p "$RUNNER_TEMP/trk-focus-test"
+          javac -d "$RUNNER_TEMP/trk-focus-test" android/app/src/main/java/com/trk/agrg/TrkFocusResume.java android/app/src/test/java/com/trk/agrg/TrkFocusResumeTest.java
+          java -cp "$RUNNER_TEMP/trk-focus-test" com.trk.agrg.TrkFocusResumeTest
+
       - name: Install dependencies
         run: npm ci
 
@@ -157,6 +163,8 @@ jobs:
       # 到達できない環境でも、git（github.com）経由なら fetchできる。
       # 毎回 force-push で1コミットに置き換えるのでリポジトリは肥大しない。
       - name: Publish APK to apk-distribution branch
+        # Feature-branch/PR smoke builds are test artifacts, not distribution builds.
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -21,7 +21,6 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 
-import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
 
@@ -40,11 +39,17 @@ import org.json.JSONArray;
  *   再生状態・曲情報・位置をここに流し込み、OS 側（通知・ロック画面・Bluetooth）へ出す
  * - MediaSession.Callback で届く OS 側の操作（通知ボタン／ロック画面／ヘッドセット）
  *   は JS の登録済みハンドラへ転送する（上流と同じ関数＝UI と必ず同期）
- * - 音声フォーカス：一時喪失で一時停止、奪還で自動再開（duck は無視＝等倍で再生継続）
+ * - 音声フォーカス：一時喪失で一時停止、奪還で自動再開（duck は無視＝等倍で再生継続）。
+ *   2026-11-30（D）：一時停止中に利用者が自分で再生・一時停止したら、奪還しても自動再開しない
  * - デバイス判断（docs/M3-MEDIA.md §決定事項）：
- *   ・タスク削除（スワイプ）でも止めない（音楽アプリの常道）。再開は通知から
+ *   ・2026-11-30 改：音は Activity 側（WebView／TrkPlayerPlugin）で鳴るため、
+ *     Activity が消えた（タスク削除・描画プロセス落ちの作り直し）時点で音も止まる。
+ *     そのときはサービスも止めて通知・WakeLock・音声フォーカスを残さない（{@link #hostGone}）。
+ *     次の再生で新しい Activity から起動し直す
  *   ・START_NOT_STICKY（殺されたら WebView 再起動時に JS が状態を張り直す）
- *   ・通知は常時 fixed（消せない）。停止はアプリ側（再生ボタン）から
+ *   ・通知は再生中のみ fixed。停止はアプリ側（再生ボタン）から
+ *   ・2026-11-30 改：通知は MediaStyle＋MediaSession トークン（ロック画面・
+ *     クイック設定のメディア枠、Android 13+ の通知許可の対象外の扱いはこれが前提）
  */
 public class TrkMediaService extends Service {
 
@@ -75,7 +80,7 @@ public class TrkMediaService extends Service {
     private PowerManager.WakeLock wakeLock;
     private AudioFocusRequest focusRequest26;
     private boolean hasFocus;
-    private boolean pausedByFocus;
+    private final TrkFocusResume focusResume = new TrkFocusResume();
     private final Handler main = new Handler(Looper.getMainLooper());
 
     /* ---------------- JS→ネイティブ（プラグインから呼ばれる） ---------------- */
@@ -90,6 +95,7 @@ public class TrkMediaService extends Service {
                              String playback, long durationMs, long positionMs, double rate,
                              JSONArray actions) {
         Snap s = SNAP;
+        String previousPlayback = s.playback;
         if (title != null) s.title = title;
         if (artist != null) s.artist = artist;
         if (album != null) s.album = album;
@@ -110,7 +116,22 @@ public class TrkMediaService extends Service {
             s.actions = out;
         }
         TrkMediaService inst = sInstance;
-        if (inst != null) inst.applyOnMain();
+        if (inst != null) {
+            inst.focusResume.onState(previousPlayback, playback);
+            inst.applyOnMain();
+        }
+    }
+
+    /** D：フォーカス奪還時の自動再開を取り消す（利用者が自分で操作した）。 */
+    void cancelFocusResume() {
+        focusResume.cancel();
+    }
+
+    /** 利用者の一時停止（通知・ロック画面・ヘッドセット）を JS へ。自動再開も取り消す。 */
+    private static void userPause() {
+        TrkMediaService inst = sInstance;
+        if (inst != null) inst.cancelFocusResume();
+        dispatchJs("pause", "{}");
     }
 
     /** プラグインから：service の起動（再生開始の最初の1回）。 */
@@ -125,11 +146,28 @@ public class TrkMediaService extends Service {
         }
     }
 
+    /**
+     * 2026-11-30：音を鳴らしている Activity（WebView）が消えた。
+     * TrkMediaPlugin.handleOnDestroy と onTaskRemoved から呼ばれる。
+     * 音はもう鳴っていないので、状態を一時停止に直し、サービスごと止める。
+     * 曲名などのスナップは残す（次の再生でそのまま使える）。
+     */
+    static void hostGone() {
+        if ("playing".equals(SNAP.playback)) SNAP.playback = "paused";
+        TrkMediaService inst = sInstance;
+        if (inst == null) return;
+        if (Looper.myLooper() == Looper.getMainLooper()) inst.shutdown();
+        else inst.main.post(() -> {
+            if (TrkMediaPlugin.sInstance == null && sInstance == inst) inst.shutdown();
+        });
+    }
+
     /** 通知のトグル／前後ボタン（TrkMediaButtonReceiver から）。 */
     static void handleButton(int btn) {
         switch (btn) {
             case 0:
-                dispatchJs("playing".equals(SNAP.playback) ? "pause" : "play", "{}");
+                if ("playing".equals(SNAP.playback)) userPause();
+                else dispatchJs("play", "{}");
                 break;
             case 1:
                 dispatchJs("nexttrack", "{}");
@@ -180,12 +218,12 @@ public class TrkMediaService extends Service {
 
             @Override
             public void onPause() {
-                dispatchJs("pause", "{}");
+                userPause();
             }
 
             @Override
             public void onStop() {
-                dispatchJs("pause", "{}");
+                userPause();
             }
 
             @Override
@@ -219,7 +257,7 @@ public class TrkMediaService extends Service {
             }
         });
         session.setActive(true);
-        applySnap(); /* スナップ先行分を反映し、前面通知を出す */
+        if (TrkMediaPlugin.sInstance != null) applySnap(); /* host が残っている場合のみ */
     }
 
     @Override
@@ -232,8 +270,42 @@ public class TrkMediaService extends Service {
         } catch (Throwable t) {
             Logger.warn("TrkMedia: startForeground failed: " + t);
         }
+        // startForegroundService は破棄前に予約され、hostGone 後に届くことがある。
+        if (TrkMediaPlugin.sInstance == null) {
+            shutdown();
+            return START_NOT_STICKY;
+        }
+        sInstance = this;
+        sRunning = true;
         applyOnMain();
         return START_NOT_STICKY;
+    }
+
+    /** 履歴からスワイプで消された（stopWithTask=false の既定で届く）。 */
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        hostGone();
+        super.onTaskRemoved(rootIntent);
+    }
+
+    /** 通知・WakeLock・フォーカスを外して止まる。後始末の残りは onDestroy。 */
+    private void shutdown() {
+        /* 新しい Activity からの ensureStarted が、止まりかけのこの個体を
+           「起動済み」と見て素通りしないよう、先に旗を下ろす */
+        if (sInstance == this) {
+            sInstance = null;
+            sRunning = false;
+        }
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        } catch (Throwable ignored) {
+        }
+        abandonFocus();
+        try {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+        } catch (Throwable ignored) {
+        }
+        stopSelf();
     }
 
     @Override
@@ -242,8 +314,10 @@ public class TrkMediaService extends Service {
             try { unregisterReceiver(noisyReceiver); } catch (Throwable ignored) {}
             noisyRegistered = false;
         }
-        sRunning = false;
-        sInstance = null;
+        if (sInstance == this) {
+            sRunning = false;
+            sInstance = null;
+        }
         try {
             if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         } catch (Throwable ignored) {
@@ -276,7 +350,7 @@ public class TrkMediaService extends Service {
     }
 
     private void applySnap() {
-        if (session == null) return;
+        if (session == null || sInstance != this || TrkMediaPlugin.sInstance == null) return;
         Snap s = SNAP;
 
         /* 1) PlaybackState（ボタンの有無＝JS のハンドラ登録に合わせる） */
@@ -372,7 +446,7 @@ public class TrkMediaService extends Service {
         public void onReceive(Context context, Intent intent) {
             if (intent != null && AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())
                 && "playing".equals(SNAP.playback)) {
-                pausedByFocus = false;   /* フォーカスが戻っても自動では再開しない */
+                focusResume.cancel();   /* フォーカスが戻っても自動では再開しない */
                 dispatchJs("pause", "{}");
             }
         }
@@ -383,7 +457,7 @@ public class TrkMediaService extends Service {
     private final AudioManager.OnAudioFocusChangeListener focusListener = change -> {
         switch (change) {
             case AudioManager.AUDIOFOCUS_LOSS:
-                pausedByFocus = false;
+                focusResume.cancel();
                 if ("playing".equals(SNAP.playback)) dispatchJs("pause", "{}");
                 break;
             case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
@@ -392,15 +466,12 @@ public class TrkMediaService extends Service {
                    ただし一時喪失は止めて、奪還で自動再開する。 */
                 if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
                     && "playing".equals(SNAP.playback)) {
-                    pausedByFocus = true;
+                    focusResume.interrupted();
                     dispatchJs("pause", "{}");
                 }
                 break;
             case AudioManager.AUDIOFOCUS_GAIN:
-                if (pausedByFocus) {
-                    pausedByFocus = false;
-                    dispatchJs("play", "{}");
-                }
+                if (focusResume.onGain(SNAP.playback)) dispatchJs("play", "{}");
                 break;
             default:
                 break;
@@ -443,7 +514,7 @@ public class TrkMediaService extends Service {
         } catch (Throwable ignored) {
         }
         hasFocus = false;
-        pausedByFocus = false;
+        focusResume.cancel();
     }
 
     /* ---------------- 通知 ---------------- */
@@ -470,26 +541,38 @@ public class TrkMediaService extends Service {
         PendingIntent contentPi = PendingIntent.getActivity(this, 0, open,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
-        NotificationCompat.Builder b = new NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+        /* 2026-11-30：素の通知から MediaStyle（プラットフォーム版 android.app.Notification.MediaStyle、
+           追加の依存なし）へ。setMediaSession(token) があって初めて
+           ・ロック画面・クイック設定のメディア枠（Android 11+）に載る
+           ・Android 13+ で通知の許可が無くても、メディアの通知として出せる
+           Android 13+ のメディア枠のボタンは PlaybackState の actions から OS が作る。 */
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26
+            ? new Notification.Builder(this, CHANNEL_ID)
+            : legacyBuilder();
+        b.setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(s.title.isEmpty() ? "trk!" : s.title)
             .setContentText(subtitle(s))
             .setShowWhen(false)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setCategory(Notification.CATEGORY_TRANSPORT)
             .setOngoing(playing)
             .setContentIntent(contentPi)
-            .addAction(android.R.drawable.ic_media_previous, "前の曲", buttonPi(2))
-            .addAction(playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
-                playing ? "一時停止" : "再生", buttonPi(0))
-            .addAction(android.R.drawable.ic_media_next, "次の曲", buttonPi(1));
+            .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_previous, "前の曲", buttonPi(2)).build())
+            .addAction(new Notification.Action.Builder(
+                playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+                playing ? "一時停止" : "再生", buttonPi(0)).build())
+            .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_next, "次の曲", buttonPi(1)).build());
         if (s.hasArt && s.art != null) b.setLargeIcon(s.art);
-        /* MediaStyle（androidx.media）は使わない:
-           通知の見た目は v1 は素の通知＋ボタン3つ。クイック設定/ロック画面の
-           メディア操作は NotificationStyle ではなくアクティブな MediaSession が
-           OS 側に出すものなので操作系は影響しない（docs/M3-MEDIA.md §5）。 */
+        Notification.MediaStyle style = new Notification.MediaStyle().setShowActionsInCompactView(0, 1, 2);
+        if (session != null) style.setMediaSession(session.getSessionToken());
+        b.setStyle(style);
         return b.build();
+    }
+
+    @SuppressWarnings("deprecation")
+    private Notification.Builder legacyBuilder() {
+        /* API 24〜25：チャンネル無し。優先度は低め（音は鳴らさない） */
+        return new Notification.Builder(this).setPriority(Notification.PRIORITY_LOW);
     }
 
     private static String subtitle(Snap s) {

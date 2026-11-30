@@ -159,7 +159,7 @@ trk/tools/prepare-mobile-web.mjs ──► trk/mobile-web/
   - [ ] P4（任意）: プレイヤー効果の取り込み方針・2プレイヤー crossfade・デコーダ追加の要否
 - [x] **フォアグラウンドサービス**（`FOREGROUND_SERVICE_MEDIA_PLAYBACK`）でバックグラウンド再生を維持
   - [x] サービスの開始/停止を再生状態と同期（`TrkMediaPlugin.setState` ← mediaSession シム）
-  - [x] アプリのタスク削除（スワイプ）時の挙動を決定・記録（**止めない**＝通知は残る）
+  - [x] アプリのタスク削除（スワイプ）時の挙動を決定・記録（2026-11-30 改：Activity 消失時はサービス・通知も停止。実機検証待ち）
   - [ ] 画面オフ・他アプリ起動・メモリ圧迫での生存確認（ANR/クラッシュなし）← **実機**
 - [x] **メディア通知**（再生/一時停止・前後）とメタデータ・アート表示
   - [x] WebView→Android の橋渡しは**ネイティブ側が MediaSession を受け持つ**形で実装

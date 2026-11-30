@@ -25,7 +25,7 @@ Capacitor.Plugins.TrkMedia.setState(...)          ← TrkMediaPlugin.java
    ▼
 TrkMediaService（フォアグラウンドサービス・mediaPlayback）
    ├─ android.media.session.MediaSession（通知・ロック画面・BT の操作を受け）
-   ├─ Notification（素の通知＋前・再生/停止・次の3ボタン・曲名/アート）
+   ├─ Notification（MediaStyle＋前・再生/停止・次の3ボタン・曲名/アート）
    ├─ 音声フォーカス（AudioFocusRequest）
    └─ PARTIAL_WAKE_LOCK（再生中のみ）
    ▲
@@ -45,15 +45,15 @@ TrkMediaService（フォアグラウンドサービス・mediaPlayback）
 
 | 論点 | 決めたこと | 理由 |
 | --- | --- | --- |
-| 音声フォーカス一時喪失 | **一時停止し、奪還で自動再開**（奪還時にユーザーが止めていたら再開しない） | 通話・他アプリに配慮した標準挙動 |
+| 音声フォーカス一時喪失 | **一時停止し、奪還で自動再開**（奪還時にユーザーが止めていたら再開しない） | 通話・他アプリに配慮した標準挙動。2026-11-30 実装を決定どおりに修正：一時停止中に利用者が再生した（JS の状態が paused→playing）、または通知・ロック画面・ヘッドセットから一時停止した時点で自動再開を取り消す。奪還時に状態が paused のままのときだけ再開する |
 | ダッキング（LOSS_TRANSIENT_CAN_DUCK） | **無視して等倍で再生継続** | WebView の音量を部分的に下げる経路が無いため。通知音程度は無視できる |
-| タスク削除（スワイプ） | **止めない**（通知は残る。開き直せば制御可能） | 音楽アプリの常道。録音等と違いプロセスは常駐サービスが支える |
+| タスク削除（スワイプ） | **サービスも止める**（通知・WakeLock・音声フォーカスを外す。2026-11-30 改） | 音は Activity 側の WebView／TrkPlayerPlugin で鳴るため、タスク削除で Activity が消えると音も止まる。旧方針（止めない）では、音が無いのに「再生中」の通知と WakeLock が残り、通知のボタンも消えたブリッジに届くだけだった。描画プロセス落ちの作り直しも同じ扱い。`TrkMediaPlugin.handleOnDestroy`／`TrkMediaService.onTaskRemoved` → `hostGone()` |
 | サービスの再起動 | `START_NOT_STICKY` | 殺されたら音も止まる（WebView＝本体）。再起動しても状態が無いので無駄 |
-| 通知の消し方 | **常時 fixed（スワイプで消せない）**。停止は再生ボタンから | FGS 通知は消されると管理下が曖昧になるため。v1 はシンプルさ優先 |
+| 通知の消し方 | **再生中のみ fixed（スワイプで消せない）**。停止は再生ボタンから | FGS 通知は消されると管理下が曖昧になるため。v1 はシンプルさ優先 |
 | 通知の要求タイミング | **最初の再生時に1回だけ**（`maybeRequestNotify`） | 権限の文脈が「再生＝通知」で最も自然。リピート要求はしない |
 | 画面消灯 | 再生中のみ `PARTIAL_WAKE_LOCK`（画面は消える・CPU は維持） | 音は続行、省電力。Web 側の Wake Lock とは二重化 |
 | アート | JS 側で 512px に縮小してから base64（>400KB は縮小、>1.5MB は送らない） | 通知の large icon は小さいので無駄にビットマップを渡さない |
-| 通知のスタイル | **素の通知＋3ボタン**（androidx の MediaStyle は不使用・依存追加なし） | クイック設定/ロック画面のメディア操作は**アクティブな MediaSession が OS 側に出す**ので操作系は影響しない。見た目の磨き込みは M4 で検討（依存を検証してから） |
+| 通知のスタイル | **MediaStyle＋MediaSession トークン**（プラットフォームの `android.app.Notification.MediaStyle`。依存追加なし。2026-11-30 改） | ロック画面・クイック設定のメディア枠（Android 11+）は MediaStyle 通知に `setMediaSession(token)` があるときに出る。Android 13+ で通知の許可が無いときにメディア通知として出せるのも同じ前提。旧記述「アクティブな MediaSession だけで OS が出す」は誤り。一時停止中や状態 none ではサービスを止めない：止めると、画面オフ中の曲送りで背景からの FGS 起動になり Android 12+ で失敗するため |
 | プラットフォームのアート鍵 | `METADATA_KEY_ART` ＋互換リテラル `"android.media.metadata.ARTWORK"` を両方セット | プラットフォームには `METADATA_KEY_ARTWORK` 定数が無い（AOSP 確認済み）。androidx 側の読取には文字列 ARTWORK キーが効く |
 
 ## 3. 触ったファイル
@@ -77,7 +77,7 @@ TrkMediaService（フォアグラウンドサービス・mediaPlayback）
 2. アプリをホームへ → **音が続き、通知の再生/一時停止・前後が効く**
 3. ロック画面 → 操作でき、**止めたときに絵が「一時停止」に戻る**
 4. Bluetooth ヘッドセットの再生/停止・前後キーが効く
-5. 他アプリ（YouTube 等）の音を鳴らせば**自動で一時停止**、止めれば**自動再開**
+5. 他アプリとのフォーカス競合（一時喪失／恒久喪失）で停止・復帰の挙動を確認
 6. 画面を消しても再生が続く（WakeLock）
 7. **回帰**：共有フォルダの曲再生（M2.5）・「曲ファイルを追加」の曲が壊れていないこと
 8. （任意）`chrome://inspect` → `await TrkNative.selfTest()` が `status:200` のまま
@@ -86,7 +86,9 @@ TrkMediaService（フォアグラウンドサービス・mediaPlayback）
 
 - 曲中の **seekバーはロック画面上は離散更新**（上流の方針どおり position は出来事のときだけ）。
   OS は再生速度から補間するが、長尺では僅かにずれることがある。
-- タスク削除後の「通知から開き直したときの復元」は WebView 再起動に任せる（追跡状態は保存しない）。
+- タスク削除後は通知も停止する方針。再起動後のキュー・位置復元は別途検証する。
 - 着信・通話中の挙動は端末依存（AudioFocus の TRANSIENT_LOSS で一時停止はする）。
 - 通知からの「停止（dismiss）」ボタンは未実装（Android のメディア通知にも標準では無い）。
 - リリース前に `WebView.setWebContentsDebuggingEnabled(true)` を外す（ROADMAP M5）。
+
+- フォーカス復帰が JS の一時停止通知より先に届いた場合は、安全側に倒して自動再開しない。すでに一時停止中の Web UI 操作は状態変化が無ければ検知できない。どちらも実機で検証する。
