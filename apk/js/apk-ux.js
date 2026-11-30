@@ -390,6 +390,11 @@
 
   function start() {
     installSwipe();
+    const compact = typeof document.getElementById === "function" ? document.getElementById("trkApkCompactEffects") : null;
+    if (compact && window.TrkApkUiPrefs) {
+      compact.checked = window.TrkApkUiPrefs.compactEffects;
+      compact.addEventListener("change", () => window.TrkApkUiPrefs.set("compactEffects", compact.checked));
+    }
     injectSettings();
     injectLibraryButton();
     hookUpstream();

@@ -135,6 +135,17 @@ if (fs.existsSync(bridgeScript)) {
     }
     fs.writeFileSync(file, text);
   }
+  const indexFile = path.join(destination, "index.html");
+  const html = fs.readFileSync(indexFile, "utf8");
+  const anchor = '<h3 data-i18n="secMystery"></h3>';
+  if (html.split(anchor).length !== 2) throw new Error("Upstream mystery settings changed; review APK compact effects setting");
+  fs.writeFileSync(indexFile, html.replace(anchor, anchor + '\n            <label class="check"><input id="trkApkCompactEffects" type="checkbox"><span> 再生からエフェクトへ移動したときに簡略操作を表示する（既定OFF）</span></label>\n            <div class="hint">OFFではプレイヤーを閉じて通常のエフェクトタブを表示し、再生中の曲はそのまま続きます。</div>'));
+  patchFile("media-player-mode.js", [
+    ['function closeMedia(restore = true) {', 'function closeMedia(restore = true, keepPlayback = false) {'],
+    ['  saveMediaPosition(); core.video.playbackRate = 1;', '  saveMediaPosition(); if (!keepPlayback) core.video.playbackRate = 1;'],
+    ['  if (keepPip) exitPlan = "keep";', '  if (keepPip || keepPlayback) exitPlan = "keep";'],
+    ['else if (exitPlan === "keep" && !keepPip && window.Trk.library', 'else if (exitPlan === "keep" && !keepPip && !keepPlayback && window.Trk.library']
+  ]);
   patchFile("video-max.js", [
     ['let holdTimer = 0, holdTicks = 0, suppressHoldClick = false;', 'let holdTimer = 0, holdTicks = 0, suppressHoldClick = false;\nconst apkHoldAllowed = () => window._trkMediaPlayerMode !== true || !!(window.TrkApkUiPrefs && window.TrkApkUiPrefs.holdSeek);'],
     ['if (!isOn || holdPointer === null || document.hidden) { stopHoldSeek(); return; }', 'if (!isOn || holdPointer === null || document.hidden || !apkHoldAllowed() || (window._trkMediaPlayerMode === true && holdTicks >= 60)) { stopHoldSeek(); return; }'],
@@ -144,6 +155,7 @@ if (fs.existsSync(bridgeScript)) {
     ['  root.hidden = false;\n  document.body.classList.add("videoMaxOpen");', '  root.hidden = false;\n  applyTexts();\n  document.body.classList.add("videoMaxOpen");']
   ]);
   patchFile("mobile-shell.js", [
+    ['if (name === "effects" && open) mediaEffects = true;', 'if (name === "effects" && open && window.TrkApkUiPrefs && window.TrkApkUiPrefs.compactEffects) mediaEffects = true;\n    else if (name === "effects" && open) { mediaEffects = false; window.TrkMediaPlayer.close(true, true); setView("effects"); }'],
     ['playButton.addEventListener("click", () => { const button = document.querySelector("#mediaPlayerMode .mediaPlayBtn"); if (button) button.click(); });', 'playButton.addEventListener("click", () => { if (!isMediaOpen() && window.TrkMediaDispatch) { window.TrkMediaDispatch("toggle", {}); return; } const button = document.querySelector("#mediaPlayerMode .mediaPlayBtn"); if (button) button.click(); });'],
     ['now.hidden = !open;', 'now.hidden = !open && !(window.TrkApkUiPrefs && window.TrkApkUiPrefs.effectsNow);'],
     ['nowName.textContent = core.currentSong && title ? title.textContent : text.noTrack;', 'const song = core.currentSong;\n    const meta = song && window.Trk.library && window.Trk.library.songDisplayMeta ? window.Trk.library.songDisplayMeta(song) : null;\n    nowName.textContent = song ? ((open && title && title.textContent) || (meta && meta.title) || song.title || core.baseName(core.mediaName) || "trk!") : text.noTrack;'],

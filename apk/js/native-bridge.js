@@ -41,8 +41,8 @@
   } catch (_) {}
 
   /* APK-only interaction preferences. Available before the upstream UI scripts. */
-  const uiPrefKeys = { holdSeek: "trk_apk_media_hold_seek", effectsNow: "trk_apk_effects_now" };
-  const uiPrefs = { holdSeek: false, effectsNow: true };
+  const uiPrefKeys = { holdSeek: "trk_apk_media_hold_seek", effectsNow: "trk_apk_effects_now", compactEffects: "trk_apk_compact_effects" };
+  const uiPrefs = { holdSeek: false, effectsNow: true, compactEffects: false };
   for (const key of Object.keys(uiPrefs)) {
     try {
       const value = localStorage.getItem(uiPrefKeys[key]);
@@ -52,6 +52,7 @@
   window.TrkApkUiPrefs = Object.freeze({
     get holdSeek() { return uiPrefs.holdSeek; },
     get effectsNow() { return uiPrefs.effectsNow; },
+    get compactEffects() { return uiPrefs.compactEffects; },
     set(key, value) {
       if (!Object.prototype.hasOwnProperty.call(uiPrefs, key)) return;
       uiPrefs[key] = !!value;

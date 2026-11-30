@@ -110,7 +110,29 @@ try {
     const v = window.Trk.core.video;
     const P = HTMLMediaElement.prototype;
     const ct = Object.getOwnPropertyDescriptor(P, 'currentTime');
-    // The preference only affects the normal tab, not the player's compact view.
+    // Default: player -> normal effects, without interrupting the selected track,
+    // even if the upstream player-exit preview settings would normally stop it.
+    const compactSetting = document.getElementById('trkApkCompactEffects');
+    interaction.mysteryDefaultOff = !compactSetting.checked && !window.TrkApkUiPrefs.compactEffects &&
+      !!compactSetting.closest('details.panel') && !!compactSetting.closest('label').previousElementSibling?.matches('[data-i18n="secMystery"]');
+    const oldPreview = window.Trk.core.settings.previewEnabled, oldReload = window.Trk.core.settings.mediaReloadOnExit;
+    window.Trk.core.settings.previewEnabled = false; window.Trk.core.settings.mediaReloadOnExit = true;
+    v.playbackRate = 1.25;
+    const beforeMove = v.currentTime;
+    document.querySelector('.trk-mobile-nav [data-destination="effects"]').click(); await sleep(400);
+    interaction.defaultNormalEffects = !window.TrkMediaPlayer.isOpen() && window.Trk.mobileShell.view() === 'effects' && !now.hidden && !now.closest('#mediaPlayerMode');
+    interaction.playingContinues = !v.paused && v.currentTime >= beforeMove && v.playbackRate === 1.25;
+    nowButton.click(); await sleep(400); interaction.normalAfterMovePaused = v.paused;
+    window.Trk.mobileShell.navigate('player'); await sleep(200);
+    // Check that a paused track stays paused when navigating back to effects.
+    window.Trk.mobileShell.navigate('effects'); await sleep(300);
+    interaction.pausedStaysPaused = v.paused;
+    nowButton.click(); await sleep(400);
+    window.Trk.core.settings.previewEnabled = oldPreview; window.Trk.core.settings.mediaReloadOnExit = oldReload;
+    window.Trk.mobileShell.navigate('player'); await sleep(200);
+    // Opt in restores the original compact page; its controls remain visible
+    // even when the normal page's separate track-bar option is off.
+    compactSetting.checked = true; compactSetting.dispatchEvent(new Event('change', { bubbles: true }));
     effectSetting.checked = false; effectSetting.dispatchEvent(new Event('change', { bubbles: true }));
     window.Trk.mobileShell.navigate('effects'); await sleep(200);
     interaction.compactAlwaysShown = !now.hidden && !!now.closest('#mediaPlayerMode');
@@ -250,9 +272,17 @@ try {
   await page.waitForFunction(() => document.getElementById('trkApkHoldSeek') && window.TrkApkUiPrefs);
   const persisted = await page.evaluate(() => ({
     hold: document.getElementById('trkApkHoldSeek').checked && window.TrkApkUiPrefs.holdSeek,
-    effectsOff: !document.getElementById('trkApkEffectsNow').checked && !window.TrkApkUiPrefs.effectsNow
+    effectsOff: !document.getElementById('trkApkEffectsNow').checked && !window.TrkApkUiPrefs.effectsNow,
+    compact: document.getElementById('trkApkCompactEffects').checked && window.TrkApkUiPrefs.compactEffects
   }));
-  assert.deepEqual(persisted, { hold: true, effectsOff: true }, 'interaction settings survive reload');
+  assert.deepEqual(persisted, { hold: true, effectsOff: true, compact: true }, 'interaction settings survive reload');
+  const reloadedView = await page.evaluate(async () => {
+    window.Trk.mobileShell.setMode('mobile'); window.Trk.mobileShell.navigate('player');
+    window.Trk.mobileShell.navigate('effects');
+    await new Promise(resolve => setTimeout(resolve, 100));
+    return window.TrkMediaPlayer.isOpen() && !!document.querySelector('#mediaPlayerMode #trkEffects');
+  });
+  assert.equal(reloadedView, true, 'compact option works after reload');
   assert.deepEqual(errors, [], 'uncaught page errors');
   console.log('OK: button pause/resume, background keep and position guard on real playback (Chromium, fake plugins)');
 } finally {
