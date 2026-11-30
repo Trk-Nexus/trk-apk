@@ -72,6 +72,77 @@ try {
   assert.equal(result.permissionTotal, 1, 'notification is requested exactly once per page');
   assert.ok(result.permissionDelta <= 1);
   assert.ok(result.skins >= 7);
+
+  // Exercise the actual staged player's visibility listener, not just the policy helper.
+  const bg = await page.evaluate(() => {
+    const control = document.getElementById('trkApkBackgroundPlayback');
+    if (!control) throw new Error('background setting not injected');
+    const policy = window.TrkApkBackground;
+    const defaultOn = control.checked && policy.enabled;
+    document.getElementById('mediaOpenBtn').click();
+    if (!window._trkMediaPlayerMode) throw new Error('player did not open');
+    const v = window.Trk.core.video;
+    const originalPause = v.pause;
+    const originalPlay = v.play;
+    let pauses = 0, plays = 0;
+    v.pause = () => { pauses++; };
+    v.play = () => { plays++; return Promise.resolve(); };
+    Object.defineProperty(v, 'paused', { configurable: true, value: false });
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    const dispatch = () => document.dispatchEvent(new Event('visibilitychange'));
+    const before = pauses;
+    dispatch();
+    const continuePauses = pauses - before;
+    control.checked = false;
+    control.dispatchEvent(new Event('change', { bubbles: true }));
+    const saved = localStorage.getItem('trk_apk_background_playback');
+    const start = pauses;
+    dispatch();
+    const stopPauses = pauses - start;
+    // The upstream antenna can stop event propagation; opt-out must still pause first.
+    window.Trk.core.settings.fxAntenna = true;
+    const antennaStart = pauses;
+    dispatch();
+    const antennaPauses = pauses - antennaStart;
+    window.Trk.core.settings.fxAntenna = false;
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    dispatch();
+    const resumePlays = plays;
+    // After exiting the player, the ordinary preview still pauses on hide.
+    window.TrkMediaPlayer.close();
+    policy.setEnabled(true);
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    const previewStart = pauses;
+    dispatch();
+    const previewPauses = pauses - previewStart;
+    const originalPhase = window.Trk.core.phase;
+    const originalPauseGame = window.Trk.play.pauseGame;
+    let gamePauses = 0;
+    window.Trk.core.phase = 'playing';
+    window.Trk.play.pauseGame = () => { gamePauses++; };
+    dispatch();
+    window.Trk.play.pauseGame = originalPauseGame;
+    window.Trk.core.phase = originalPhase;
+    // Restore the opt-out for the reload/persistence assertion.
+    policy.setEnabled(false);
+    v.pause = originalPause;
+    v.play = originalPlay;
+    delete v.paused;
+    delete document.hidden;
+    return { defaultOn, continuePauses, stopPauses, antennaPauses, resumePlays, previewPauses, gamePauses, saved, disabled: !policy.enabled };
+  });
+  assert.equal(bg.defaultOn, true, 'background playback defaults to on');
+  assert.equal(bg.continuePauses, 0, 'hiding an open player does not explicitly pause by default');
+  assert.ok(bg.stopPauses >= 1, 'opt-out pauses the player');
+  assert.ok(bg.antennaPauses >= 1, 'opt-out wins over upstream antenna');
+  assert.equal(bg.resumePlays, 0, 'returning to the foreground does not restart playback');
+  assert.ok(bg.previewPauses >= 1, 'ordinary preview still pauses');
+  assert.equal(bg.gamePauses, 1, 'manual gameplay still pauses on hide');
+  assert.equal(bg.saved, 'pause');
+  assert.equal(bg.disabled, true);
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForFunction(() => !!document.getElementById('trkApkBackgroundPlayback'));
+  assert.equal(await page.evaluate(() => window.TrkApkBackground.enabled), false, 'opt-out survives reload');
   assert.deepEqual(errors, [], 'uncaught page errors');
   console.log('OK: staged mobile-web boot, bridge injection, simulated media state/actions and skins');
 } finally {

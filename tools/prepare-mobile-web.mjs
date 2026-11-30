@@ -103,6 +103,26 @@ if (fs.existsSync(bridgeScript)) {
   }
 }
 
+/* 上流プレイヤーは visibilitychange で無条件に pause する。
+   APK のプレイヤーだけ、設定で継続を選んだ場合はその一文を飛ばす。
+   イベント自体は止めず、長押し/逆再生の後始末や他のリスナーは残す。
+   上流の変更で対象箇所が変わったら黙って壊さずビルドを止める。 */
+{
+  const playerPath = path.join(destination, "js", "media-player-mode.js");
+  const player = fs.readFileSync(playerPath, "utf8");
+  const original = 'if (document.hidden && mediaOpen) { releaseHeldLoop(); stopReverse(false, true); core.video.pause(); }';
+  const patched = 'if (document.hidden && mediaOpen) { releaseHeldLoop(); stopReverse(false, true); if (!(window.TrkApkBackground && window.TrkApkBackground.keepPlaying())) core.video.pause(); }';
+  if (player.split(original).length !== 2) throw new Error("Upstream media visibility handler changed; review APK background playback patch");
+  fs.writeFileSync(playerPath, player.replace(original, patched));
+  const libraryPath = path.join(destination, "js", "library.js");
+  const library = fs.readFileSync(libraryPath, "utf8");
+  const libraryOriginal = 'document.addEventListener("visibilitychange", () => { if (document.hidden && core.phase === "title") stopPreview(); });';
+  const libraryPatched = 'document.addEventListener("visibilitychange", () => { if (document.hidden && core.phase === "title" && !(window.TrkApkBackground && window.TrkApkBackground.keepPlaying())) stopPreview(); });';
+  if (library.split(libraryOriginal).length !== 2) throw new Error("Upstream preview visibility handler changed; review APK background playback patch");
+  fs.writeFileSync(libraryPath, library.replace(libraryOriginal, libraryPatched));
+  console.log("Patched staged player and preview visibility pauses for APK background setting");
+}
+
 /* 2026-11-28：画面まわり（画面の向き・全画面のフリック・全ファイルのブラウズ）の CSS と JS。
    - CSS は </head> の直前（上流の CSS より後＝上書きできる）
    - JS は最後の script の後（上流の TrkVideoMax などが出来たあと。無ければ </body> の直前）
