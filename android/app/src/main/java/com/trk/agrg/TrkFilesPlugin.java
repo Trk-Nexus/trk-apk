@@ -74,6 +74,31 @@ public class TrkFilesPlugin extends Plugin {
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
 
+    /**
+     * 2026-11-30：openAssetFileDescriptor が長さ不明（UNKNOWN_LENGTH）を返したときの補い。
+     * ① 中身のファイルの大きさ（パイプでなければ分かる）② プロバイダーの OpenableColumns.SIZE。
+     * どちらも分からなければ -1（Range なしの全文配信のまま）。
+     */
+    static long sizeOf(Uri uri, AssetFileDescriptor afd) {
+        try {
+            if (afd != null && afd.getStartOffset() == 0) {
+                long st = afd.getParcelFileDescriptor().getStatSize();
+                if (st > 0) return st;
+            }
+        } catch (Throwable ignored) {
+        }
+        ContentResolver cr = sResolver;
+        if (cr == null || uri == null) return -1;
+        try (android.database.Cursor c = cr.query(uri, new String[] { android.provider.OpenableColumns.SIZE }, null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) {
+                long n = c.getLong(0);
+                if (n > 0) return n;
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
+    }
+
     static AssetFileDescriptor openAsset(Uri uri) {
         ContentResolver cr = sResolver;
         if (cr == null) return null;

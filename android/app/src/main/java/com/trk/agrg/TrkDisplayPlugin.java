@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.trk.agrg;
 
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.os.Build;
+import android.os.PowerManager;
 import android.view.View;
 import android.view.WindowManager;
 
@@ -12,6 +17,8 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+
+import androidx.core.content.ContextCompat;
 
 /**
  * 2026-11-28：画面の向き（縦横）の固定と、画面の常時点灯。
@@ -35,6 +42,11 @@ public class TrkDisplayPlugin extends Plugin {
     /** 最後に要求した向き（"auto" など）。再起動時の復元や診断に使う。 */
     private String requested = "auto";
 
+    /* 2026-11-30：画面が消えた／点いた（自動スリープ・電源ボタン）を JS へ知らせる。
+       JS は「裏画面（ホーム・他のアプリ）」と「画面オフ」を別の設定で扱うため、隠れた理由を知る必要がある。
+       SCREEN_ON/OFF は動的登録でしか受け取れない。 */
+    private BroadcastReceiver screenReceiver;
+
     @Override
     public void load() {
         try {
@@ -44,6 +56,48 @@ public class TrkDisplayPlugin extends Plugin {
         } catch (Throwable t) {
             Logger.warn(TAG + ": load failed: " + t.getMessage());
         }
+        try {
+            screenReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    String a = intent == null ? null : intent.getAction();
+                    boolean on = !Intent.ACTION_SCREEN_OFF.equals(a);
+                    JSObject o = new JSObject();
+                    o.put("interactive", on);
+                    notifyListeners("screen", o, true);
+                }
+            };
+            IntentFilter f = new IntentFilter();
+            f.addAction(Intent.ACTION_SCREEN_OFF);
+            f.addAction(Intent.ACTION_SCREEN_ON);
+            ContextCompat.registerReceiver(getContext(), screenReceiver, f, ContextCompat.RECEIVER_NOT_EXPORTED);
+        } catch (Throwable t) {
+            screenReceiver = null;
+            Logger.warn(TAG + ": screen receiver failed: " + t.getMessage());
+        }
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (screenReceiver != null) {
+            try { getContext().unregisterReceiver(screenReceiver); } catch (Throwable ignored) { }
+            screenReceiver = null;
+        }
+        super.handleOnDestroy();
+    }
+
+    /** 2026-11-30：いま画面が点いているか（PowerManager.isInteractive）。 */
+    @PluginMethod
+    public void getScreenState(PluginCall call) {
+        boolean on = true;
+        try {
+            PowerManager pm = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+            if (pm != null) on = pm.isInteractive();
+        } catch (Throwable ignored) {
+        }
+        JSObject ret = new JSObject();
+        ret.put("interactive", on);
+        call.resolve(ret);
     }
 
     private static int activityInfoOf(String mode) {

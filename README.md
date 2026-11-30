@@ -23,6 +23,7 @@ Web 正本は上流リポジトリのまま、ここでは「Android プロジ�
 | `docs/UX-REVIEW-MODERN-WEB-GUIDANCE.md` | UX 改善候補と実機受け入れ項目 |
 | `docs/SMOKE-TESTS.md` | 上流と APK オーバーレイのブラウザー smoke 手順 |
 | `docs/BACKGROUND-PLAYBACK.md` | プレイヤーのバックグラウンド再生設定と実機確認 |
+| `docs/DEBUG-PRESETS.md` | APK のテスト用プリセットと呼び出し方 |
 | `docs/DEVELOPMENT-VALIDATION-GUIDE.md` | Modern Web Guidance・smoke・Java テスト・Actions/APK の再実行手順 |
 | `docs/PERMISSIONS.md` | 権限の設計（サイドロード段 / Play 段） |
 | `.github/workflows/build-apk.yml` | CI ビルド（APK / AAB） |

@@ -19,7 +19,9 @@
     "apk:bundle": "npm run cap:sync && cd android && ./gradlew bundleRelease",
     "test:bridge": "node tools/test-native-bridge.mjs",
     "smoke:upstream": "node tools/smoke-upstream.mjs",
-    "smoke:mobile": "node tools/smoke-mobile-web.mjs"
+    "smoke:mobile": "node tools/smoke-mobile-web.mjs",
+    "smoke:playback": "node tools/smoke-media-playback.mjs",
+    "smoke:presets": "node tools/smoke-apk-presets.mjs"
   },
   "dependencies": {
     "@capacitor/android": "8.6.3",

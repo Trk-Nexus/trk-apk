@@ -123,6 +123,20 @@ if (fs.existsSync(bridgeScript)) {
   console.log("Patched staged player and preview visibility pauses for APK background setting");
 }
 
+/* APK-only named debug commands; do not intercept Seed or modify upstream. */
+{
+  const cliPath = path.join(destination, "js", "cli.js");
+  let cli = fs.readFileSync(cliPath, "utf8");
+  for (const [original, replacement] of [
+    ['const res = await execute(line, deps);', 'const res = (window.TrkApkPresets && window.TrkApkPresets.command(line)) || await execute(line, deps);'],
+    ['run: line => execute(line, deps),', 'run: line => Promise.resolve((window.TrkApkPresets && window.TrkApkPresets.command(line)) || execute(line, deps)),']
+  ]) {
+    if (cli.split(original).length !== 2) throw new Error("Upstream CLI changed; review APK preset integration");
+    cli = cli.replace(original, replacement);
+  }
+  fs.writeFileSync(cliPath, cli);
+}
+
 /* 2026-11-28：画面まわり（画面の向き・全画面のフリック・全ファイルのブラウズ）の CSS と JS。
    - CSS は </head> の直前（上流の CSS より後＝上書きできる）
    - JS は最後の script の後（上流の TrkVideoMax などが出来たあと。無ければ </body> の直前）
@@ -145,6 +159,7 @@ if (fs.existsSync(bridgeScript)) {
     const has = f => fs.existsSync(path.join(destination, "js", f));
     const inject = (has("apk-browse.js") ? '<script src="js/apk-browse.js"></script>\n' : "")
       + (has("apk-skin.js") ? '<script src="js/apk-skin.js"></script>\n' : "")
+      + (has("apk-presets.js") ? '<script src="js/apk-presets.js"></script>\n' : "")
       + '<script src="js/apk-ux.js"></script>\n';
     html = html.slice(0, at) + inject + html.slice(at);
     console.log("Injected js/apk-browse.js + js/apk-skin.js + js/apk-ux.js before </body>");

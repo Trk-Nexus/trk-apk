@@ -31,3 +31,13 @@ jobs:
         env:
           SMOKE_CHROME: /usr/bin/google-chrome
           SMOKE_CHROME_ARGS: '["--no-sandbox", "--disable-dev-shm-usage"]'
+      - name: Real playback smoke (button pause/resume, background keep, position guard)
+        run: npm run smoke:playback
+        env:
+          SMOKE_CHROME: /usr/bin/google-chrome
+          SMOKE_CHROME_ARGS: '["--no-sandbox", "--disable-dev-shm-usage"]'
+      - name: APK debug preset smoke
+        run: npm run smoke:presets
+        env:
+          SMOKE_CHROME: /usr/bin/google-chrome
+          SMOKE_CHROME_ARGS: '["--no-sandbox", "--disable-dev-shm-usage"]'
