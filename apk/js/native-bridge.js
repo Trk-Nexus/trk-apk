@@ -383,6 +383,14 @@
 
     /* ネイティブ→JS（通知・ロック画面・Bluetooth の操作の受け口） */
     window.TrkMediaDispatch = function (action, data) {
+      if (action === "toggle") {
+        // A headset toggle arrives asynchronously: use the live player state,
+        // rather than the potentially stale native MediaSession snapshot.
+        const core = window.Trk && window.Trk.core;
+        const video = core && core.video;
+        if (!video) { console.info("[trk-media] toggle ignored (no player)"); return; }
+        action = core.phase === "paused" || video.paused || video.ended ? "play" : "pause";
+      }
       const fn = handlers.get(action);
       /* 2026-11-30：実機の切り分け用（adb logcat の chromium タグに出る）。1操作1行。 */
       try {
