@@ -16,7 +16,10 @@
     "cap:build:android": "npm run cap:sync && cap build android",
     "apk:debug": "npm run cap:sync && cd android && ./gradlew assembleDebug",
     "apk:release": "npm run cap:sync && cd android && ./gradlew assembleRelease",
-    "apk:bundle": "npm run cap:sync && cd android && ./gradlew bundleRelease"
+    "apk:bundle": "npm run cap:sync && cd android && ./gradlew bundleRelease",
+    "test:bridge": "node tools/test-native-bridge.mjs",
+    "smoke:upstream": "node tools/smoke-upstream.mjs",
+    "smoke:mobile": "node tools/smoke-mobile-web.mjs"
   },
   "dependencies": {
     "@capacitor/android": "8.6.3",
@@ -24,6 +27,7 @@
   },
   "devDependencies": {
     "@capacitor/cli": "8.6.3",
+    "puppeteer-core": "25.19.0",
     "typescript": "7.0.2"
   }
 }

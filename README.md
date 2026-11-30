@@ -20,6 +20,8 @@ Web 正本は上流リポジトリのまま、ここでは「Android プロジ�
 | `tools/prepare-mobile-web.mjs` | 上流ステージング → ミラー → オーバーレイ適用 |
 | `assets/icon.png` | ランチャー・スプラッシュアイコンの生成元（`npx @capacitor/assets generate`） |
 | `docs/ROADMAP.md` | **マイルストーン M0〜M5** |
+| `docs/UX-REVIEW-MODERN-WEB-GUIDANCE.md` | UX 改善候補と実機受け入れ項目 |
+| `docs/SMOKE-TESTS.md` | 上流と APK オーバーレイのブラウザー smoke 手順 |
 | `docs/PERMISSIONS.md` | 権限の設計（サイドロード段 / Play 段） |
 | `.github/workflows/build-apk.yml` | CI ビルド（APK / AAB） |
 
