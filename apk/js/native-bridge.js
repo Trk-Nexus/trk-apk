@@ -40,6 +40,30 @@
     document.documentElement.dataset.trkNative = available ? "on" : "off";
   } catch (_) {}
 
+  /* APK プレイヤーのみ。画面オフ/ホーム移動では既定で再生を続ける。
+     上流 fx-dock の capture handler がイベントを止める場合もあるため、
+     「裏で停止」はその handler より先に同じ video を停止する。自動再開はしない。 */
+  const backgroundKey = "trk_apk_background_playback";
+  let backgroundPlayback = true;
+  try { backgroundPlayback = localStorage.getItem(backgroundKey) !== "pause"; } catch (_) {}
+  window.TrkApkBackground = Object.freeze({
+    get enabled() { return backgroundPlayback; },
+    setEnabled(enabled) {
+      backgroundPlayback = !!enabled;
+      try { localStorage.setItem(backgroundKey, backgroundPlayback ? "continue" : "pause"); } catch (_) {}
+    },
+    keepPlaying() { return available && backgroundPlayback && window._trkMediaPlayerMode === true; }
+  });
+  if (available && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden || backgroundPlayback || window._trkMediaPlayerMode !== true) return;
+      try {
+        const video = window.Trk && window.Trk.core && window.Trk.core.video;
+        if (video && !video.paused) video.pause();
+      } catch (_) { /* noop */ }
+    }, true);
+  }
+
   /* ================= M2.5: Service Worker の無効化 =================
    * ページの sw.js は fetch を自前で respondWith し、Capacitor の
    * resolveServiceWorkerRequests（既定 true）経由で WebViewLocalServer へ流すため、

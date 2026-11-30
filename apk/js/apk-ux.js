@@ -242,6 +242,20 @@
       }
       swipeRow.append(swipeSeg);
 
+      /* 上流のアンテナ設定とは独立した、APK プレイヤー専用の設定。 */
+      const backgroundRow = el("div", "trkApkRow");
+      const backgroundLabel = el("label", "");
+      const backgroundInput = el("input", "");
+      backgroundInput.type = "checkbox";
+      backgroundInput.id = "trkApkBackgroundPlayback";
+      backgroundInput.checked = !!(window.TrkApkBackground && window.TrkApkBackground.enabled);
+      backgroundInput.addEventListener("change", () => {
+        if (window.TrkApkBackground) window.TrkApkBackground.setEnabled(backgroundInput.checked);
+      });
+      backgroundLabel.append(backgroundInput, document.createTextNode(" 裏画面・画面オフでもプレイヤーの再生を続ける（既定ON）"));
+      backgroundRow.append(backgroundLabel);
+      const backgroundHint = el("div", "hint", "OFFでは裏画面や画面オフで一時停止します。戻っても自動再開しません。ゲーム中は従来どおり停止します。");
+
       const hint = el("div", "hint");
       hint.id = "trkApkUxHint";
       const fileRow = el("div", "trkApkRow");
@@ -251,7 +265,7 @@
       openBrowse.addEventListener("click", () => { openBrowser(); });
       fileRow.append(openBrowse);
 
-      wrap.append(orientRow, swipeRow, hint, fileRow);
+      wrap.append(backgroundRow, backgroundHint, orientRow, swipeRow, hint, fileRow);
       box.insertAdjacentElement("afterend", wrap);
       setSwipe(swipeMode, true);
       updateHints();
