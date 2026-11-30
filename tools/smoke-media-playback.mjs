@@ -69,6 +69,17 @@ try {
       document.dispatchEvent(new Event('visibilitychange'));
     };
     const out = { started: !v.paused, wrapperName: v.pause.name };
+    /* A single-button headset toggle must alternate, not depend on delayed native state. */
+    window.TrkMediaDispatch('toggle', {}); await sleep(900);
+    out.togglePaused = v.paused;
+    window.TrkMediaDispatch('toggle', {}); await sleep(600);
+    out.toggleResumed = !v.paused;
+    hide(true); await sleep(200);
+    window.TrkMediaDispatch('toggle', {}); await sleep(900);
+    out.hiddenTogglePaused = v.paused;
+    window.TrkMediaDispatch('toggle', {}); await sleep(600);
+    out.hiddenToggleResumed = !v.paused;
+    hide(false);
     /* 1) 画面に出ているときのボタンの一時停止が、audio-keep に戻されない */
     window.TrkMediaDispatch('pause', {}); await sleep(900);
     out.visiblePauseSticks = v.paused;
@@ -102,12 +113,20 @@ try {
     await Promise.resolve(v.play()).catch(() => {}); await sleep(300);
     hide(true); await sleep(900);
     out.outsideKeeps = !v.paused && window.Trk.core.phase === 'title';
+    window.TrkMediaDispatch('toggle', {}); await sleep(900);
+    out.outsideTogglePaused = v.paused;
+    window.TrkMediaDispatch('toggle', {}); await sleep(600);
+    out.outsideToggleResumed = !v.paused;
     hide(false);
     out.positions = window.__mediaStates.filter(s => s.position && s.position.duration === 30).length;
     v.pause();
     return out;
   });
   assert.equal(r.started, true, 'playback started');
+  assert.equal(r.togglePaused, true, 'headset toggle pauses in foreground');
+  assert.equal(r.toggleResumed, true, 'headset toggle resumes in foreground');
+  assert.equal(r.hiddenTogglePaused, true, 'headset toggle pauses in background');
+  assert.equal(r.hiddenToggleResumed, true, 'headset toggle resumes in background');
   assert.equal(r.wrapperName, 'pause', 'audio-keep wraps the APK facade (facade installed first)');
   assert.equal(r.visiblePauseSticks, true, 'a button pause is not undone by audio-keep');
   assert.equal(r.visiblePlay, true);
@@ -118,6 +137,8 @@ try {
   assert.ok(r.resumedAt >= r.pausedAt - 0.5, `position restored after an internal restart (${r.pausedAt} -> ${r.resumedAt})`);
   assert.equal(r.userRestartKept, true, 'an app restart from the top is respected');
   assert.equal(r.outsideKeeps, true, 'a track playing outside the player keeps playing in the background');
+  assert.equal(r.outsideTogglePaused, true, 'headset toggle pauses outside player');
+  assert.equal(r.outsideToggleResumed, true, 'headset toggle resumes outside player');
   assert.ok(r.positions >= 3, 'position is pushed from the element itself');
   assert.deepEqual(errors, [], 'uncaught page errors');
   console.log('OK: button pause/resume, background keep and position guard on real playback (Chromium, fake plugins)');

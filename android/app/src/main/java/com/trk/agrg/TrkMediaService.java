@@ -167,7 +167,11 @@ public class TrkMediaService extends Service {
         switch (btn) {
             case 0:
                 if ("playing".equals(SNAP.playback)) userPause();
-                else dispatchJs("play", "{}");
+                else {
+                    TrkMediaService inst = sInstance;
+                    if (inst != null) inst.cancelFocusResume();
+                    dispatchJs("play", "{}");
+                }
                 break;
             case 1:
                 dispatchJs("nexttrack", "{}");
@@ -222,13 +226,25 @@ public class TrkMediaService extends Service {
                         Logger.info("TrkMedia: button " + android.view.KeyEvent.keyCodeToString(ke.getKeyCode())
                             + " repeat=" + ke.getRepeatCount() + " state=" + SNAP.playback);
                     }
-                } catch (Throwable ignored) {
+                    if (ke != null && Intent.ACTION_MEDIA_BUTTON.equals(mediaButtonIntent.getAction())) {
+                        int decision = TrkMediaKeys.classify(ke.getKeyCode(), ke.getAction(), ke.getRepeatCount());
+                        if (decision == TrkMediaKeys.TOGGLE) {
+                            // Decide using the live element in JS, not an asynchronously updated SNAP.
+                            cancelFocusResume();
+                            dispatchJs("toggle", "{}");
+                            return true;
+                        }
+                        if (decision == TrkMediaKeys.CONSUME) return true;
+                    }
+                } catch (Throwable t) {
+                    Logger.warn("TrkMedia: media button failed: " + t);
                 }
                 return super.onMediaButtonEvent(mediaButtonIntent);
             }
 
             @Override
             public void onPlay() {
+                cancelFocusResume();
                 dispatchJs("play", "{}");
             }
 
@@ -450,9 +466,9 @@ public class TrkMediaService extends Service {
         }
         /* 再生/一時停止は常に揃える（通知のトグルが片側だけだと押せないため） */
         if ((m & (PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE)) != 0) {
-            m |= PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE;
+            m |= PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE;
         }
-        if (m == 0) m = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE;
+        if (m == 0) m = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE;
         return m;
     }
 
