@@ -40,6 +40,26 @@
     document.documentElement.dataset.trkNative = available ? "on" : "off";
   } catch (_) {}
 
+  /* APK-only interaction preferences. Available before the upstream UI scripts. */
+  const uiPrefKeys = { holdSeek: "trk_apk_media_hold_seek", effectsNow: "trk_apk_effects_now" };
+  const uiPrefs = { holdSeek: false, effectsNow: true };
+  for (const key of Object.keys(uiPrefs)) {
+    try {
+      const value = localStorage.getItem(uiPrefKeys[key]);
+      if (value === "1" || value === "0") uiPrefs[key] = value === "1";
+    } catch (_) { /* defaults */ }
+  }
+  window.TrkApkUiPrefs = Object.freeze({
+    get holdSeek() { return uiPrefs.holdSeek; },
+    get effectsNow() { return uiPrefs.effectsNow; },
+    set(key, value) {
+      if (!Object.prototype.hasOwnProperty.call(uiPrefs, key)) return;
+      uiPrefs[key] = !!value;
+      try { localStorage.setItem(uiPrefKeys[key], value ? "1" : "0"); } catch (_) { /* noop */ }
+      try { window.dispatchEvent(new Event("trk-apk-ui-prefs")); } catch (_) { /* noop */ }
+    }
+  });
+
   /* ================= 裏での再生の設定（APK だけ。どれも既定 ON） =================
    * 2026-11-30 改：1つだった設定を3つに分けた。
    *   background … 裏画面（ホーム・他のアプリ）でも鳴らし続ける（従来のキーをそのまま使う）

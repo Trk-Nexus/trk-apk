@@ -123,6 +123,34 @@ if (fs.existsSync(bridgeScript)) {
   console.log("Patched staged player and preview visibility pauses for APK background setting");
 }
 
+/* APK interaction settings: patch only the staged, pinned upstream copies.
+   Exact-match checks make upstream changes fail visibly rather than silently. */
+{
+  function patchFile(name, changes) {
+    const file = path.join(destination, "js", name);
+    let text = fs.readFileSync(file, "utf8");
+    for (const [oldText, newText] of changes) {
+      if (text.split(oldText).length !== 2) throw new Error(`Upstream ${name} changed; review APK interaction patch`);
+      text = text.replace(oldText, newText);
+    }
+    fs.writeFileSync(file, text);
+  }
+  patchFile("video-max.js", [
+    ['let holdTimer = 0, holdTicks = 0, suppressHoldClick = false;', 'let holdTimer = 0, holdTicks = 0, suppressHoldClick = false;\nconst apkHoldAllowed = () => window._trkMediaPlayerMode !== true || !!(window.TrkApkUiPrefs && window.TrkApkUiPrefs.holdSeek);'],
+    ['if (!isOn || holdPointer === null || document.hidden) { stopHoldSeek(); return; }', 'if (!isOn || holdPointer === null || document.hidden || !apkHoldAllowed() || (window._trkMediaPlayerMode === true && holdTicks >= 60)) { stopHoldSeek(); return; }'],
+    ['function startHoldSeek(e) {\n  if (!isOn) return;', 'function startHoldSeek(e) {\n  if (!isOn || !apkHoldAllowed()) return;'],
+    ['stage.addEventListener("lostpointercapture", e => capturedPointers.delete(e.pointerId));', 'stage.addEventListener("lostpointercapture", e => { capturedPointers.delete(e.pointerId); if (e.pointerId === holdPointer) stopHoldSeek(); });\n  addEventListener("trk-apk-ui-prefs", () => { if (!apkHoldAllowed()) stopHoldSeek(); applyTexts(); });'],
+    ['  setI18n(hintNode, "videoMaxHint");', '  setI18n(hintNode, "videoMaxHint");\n  if (hintNode && !apkHoldAllowed()) { hintNode.textContent = tr("videoMaxHint").replace(/^.*?(?:　| · )/, ""); delete hintNode.dataset.i18n; }'],
+    ['  root.hidden = false;\n  document.body.classList.add("videoMaxOpen");', '  root.hidden = false;\n  applyTexts();\n  document.body.classList.add("videoMaxOpen");']
+  ]);
+  patchFile("mobile-shell.js", [
+    ['playButton.addEventListener("click", () => { const button = document.querySelector("#mediaPlayerMode .mediaPlayBtn"); if (button) button.click(); });', 'playButton.addEventListener("click", () => { if (!isMediaOpen() && window.TrkMediaDispatch) { window.TrkMediaDispatch("toggle", {}); return; } const button = document.querySelector("#mediaPlayerMode .mediaPlayBtn"); if (button) button.click(); });'],
+    ['now.hidden = !open;', 'now.hidden = !open && !(window.TrkApkUiPrefs && window.TrkApkUiPrefs.effectsNow);'],
+    ['nowName.textContent = core.currentSong && title ? title.textContent : text.noTrack;', 'const song = core.currentSong;\n    const meta = song && window.Trk.library && window.Trk.library.songDisplayMeta ? window.Trk.library.songDisplayMeta(song) : null;\n    nowName.textContent = song ? ((open && title && title.textContent) || (meta && meta.title) || song.title || core.baseName(core.mediaName) || "trk!") : text.noTrack;'],
+    ['if (core.video) for (const event of ["play", "pause", "ended"]) core.video.addEventListener(event, syncEffects);', 'if (core.video) for (const event of ["play", "pause", "ended"]) core.video.addEventListener(event, syncEffects);\n  addEventListener("trk-apk-ui-prefs", syncEffects);']
+  ]);
+}
+
 /* APK-only named debug commands; do not intercept Seed or modify upstream. */
 {
   const cliPath = path.join(destination, "js", "cli.js");

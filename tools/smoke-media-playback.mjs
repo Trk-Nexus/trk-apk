@@ -62,6 +62,23 @@ try {
     const initialVideo = window.Trk.core.video;
     if (initialVideo.paused) await initialVideo.play();
     await sleep(300);
+    window.Trk.mobileShell.setMode('mobile');
+    window.Trk.mobileShell.navigate('effects'); await sleep(200);
+    const now = document.querySelector('#trkEffects .trk-effects-now');
+    const nowButton = document.getElementById('trkEffectsPlay');
+    const interaction = {
+      defaultHoldOff: !document.getElementById('trkApkHoldSeek').checked && !window.TrkApkUiPrefs.holdSeek,
+      defaultEffectsOn: document.getElementById('trkApkEffectsNow').checked && !now.hidden,
+      trackName: now.textContent.includes('smoke-silence')
+    };
+    nowButton.click(); await sleep(500); interaction.normalPaused = initialVideo.paused;
+    nowButton.click(); await sleep(500); interaction.normalResumed = !initialVideo.paused;
+    const effectSetting = document.getElementById('trkApkEffectsNow');
+    effectSetting.checked = false; effectSetting.dispatchEvent(new Event('change', { bubbles: true }));
+    interaction.normalHidden = now.hidden && localStorage.getItem('trk_apk_effects_now') === '0';
+    effectSetting.checked = true; effectSetting.dispatchEvent(new Event('change', { bubbles: true }));
+    interaction.normalShown = !now.hidden;
+    window.Trk.mobileShell.navigate('library'); await sleep(200);
     const hideBeforeOpen = h => {
       Object.defineProperty(document, 'hidden', { configurable: true, value: h });
       Object.defineProperty(document, 'visibilityState', { configurable: true, value: h ? 'hidden' : 'visible' });
@@ -93,12 +110,48 @@ try {
     const v = window.Trk.core.video;
     const P = HTMLMediaElement.prototype;
     const ct = Object.getOwnPropertyDescriptor(P, 'currentTime');
+    // The preference only affects the normal tab, not the player's compact view.
+    effectSetting.checked = false; effectSetting.dispatchEvent(new Event('change', { bubbles: true }));
+    window.Trk.mobileShell.navigate('effects'); await sleep(200);
+    interaction.compactAlwaysShown = !now.hidden && !!now.closest('#mediaPlayerMode');
+    nowButton.click(); await sleep(400); interaction.compactPaused = v.paused;
+    nowButton.click(); await sleep(400); interaction.compactResumed = !v.paused;
+    window.Trk.mobileShell.navigate('player');
+    effectSetting.checked = true; effectSetting.dispatchEvent(new Event('change', { bubbles: true }));
     const hide = h => {
       Object.defineProperty(document, 'hidden', { configurable: true, value: h });
       Object.defineProperty(document, 'visibilityState', { configurable: true, value: h ? 'hidden' : 'visible' });
       document.dispatchEvent(new Event('visibilitychange'));
     };
-    const out = { started: !v.paused, wrapperName: v.pause.name, outsideScreens };
+    // Fullscreen hold-seek: disabled by default, opt-in, and cancel safely.
+    window.TrkVideoMax.open(); await sleep(200);
+    v.pause(); await sleep(150);
+    const stage = document.querySelector('.videoMaxStage');
+    if (!stage) throw new Error('fullscreen stage missing');
+    const rect = stage.getBoundingClientRect();
+    const pointer = (type, target = stage) => target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 9, isPrimary: true, button: 0, clientX: rect.left + rect.width * 0.75, clientY: rect.top + rect.height * 0.5 }));
+    v.currentTime = 4; await sleep(100);
+    pointer('pointerdown'); await sleep(750); pointer('pointerup', window); await sleep(100);
+    interaction.holdDefaultNoSeek = v.currentTime < 5;
+    const holdSetting = document.getElementById('trkApkHoldSeek');
+    holdSetting.checked = true; holdSetting.dispatchEvent(new Event('change', { bubbles: true }));
+    pointer('pointerdown'); await sleep(750); pointer('pointercancel', window); await sleep(200);
+    const afterCancel = v.currentTime; await sleep(500);
+    interaction.holdEnabledSeek = afterCancel >= 6;
+    interaction.cancelStops = Math.abs(v.currentTime - afterCancel) < 0.1;
+    pointer('pointerdown'); await sleep(700); pointer('pointerup', window);
+    const afterUp = v.currentTime; await sleep(400);
+    interaction.releaseStops = Math.abs(v.currentTime - afterUp) < 0.1;
+    pointer('pointerdown'); await sleep(700); pointer('lostpointercapture');
+    const afterLost = v.currentTime; await sleep(400);
+    interaction.lostCaptureStops = Math.abs(v.currentTime - afterLost) < 0.1;
+    pointer('pointerdown'); await sleep(700);
+    holdSetting.checked = false; holdSetting.dispatchEvent(new Event('change', { bubbles: true }));
+    const afterDisable = v.currentTime; await sleep(500);
+    interaction.disableStops = Math.abs(v.currentTime - afterDisable) < 0.1 && localStorage.getItem('trk_apk_media_hold_seek') === '0';
+    pointer('pointerup', window); window.TrkVideoMax.close();
+    await v.play(); await sleep(300);
+    const out = { started: !v.paused, wrapperName: v.pause.name, outsideScreens, interaction };
     /* A single-button headset toggle must alternate, not depend on delayed native state. */
     window.TrkMediaDispatch('toggle', {}); await sleep(900);
     out.togglePaused = v.paused;
@@ -163,6 +216,7 @@ try {
     v.pause();
     return out;
   });
+  for (const [check, passed] of Object.entries(r.interaction)) assert.equal(passed, true, `interaction: ${check}`);
   for (const [screen, result] of Object.entries(r.outsideScreens)) {
     assert.deepEqual(result, { actuallyOpen: true, paused: true, resumed: true, position: true }, `${screen} background toggle before opening player`);
   }
@@ -187,6 +241,18 @@ try {
   assert.equal(r.outsideTogglePaused, true, 'headset toggle pauses outside player');
   assert.equal(r.outsideToggleResumed, true, 'headset toggle resumes outside player');
   assert.ok(r.positions >= 3, 'position is pushed from the element itself');
+  await page.evaluate(() => {
+    const hold = document.getElementById('trkApkHoldSeek'), effects = document.getElementById('trkApkEffectsNow');
+    hold.checked = true; hold.dispatchEvent(new Event('change', { bubbles: true }));
+    effects.checked = false; effects.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForFunction(() => document.getElementById('trkApkHoldSeek') && window.TrkApkUiPrefs);
+  const persisted = await page.evaluate(() => ({
+    hold: document.getElementById('trkApkHoldSeek').checked && window.TrkApkUiPrefs.holdSeek,
+    effectsOff: !document.getElementById('trkApkEffectsNow').checked && !window.TrkApkUiPrefs.effectsNow
+  }));
+  assert.deepEqual(persisted, { hold: true, effectsOff: true }, 'interaction settings survive reload');
   assert.deepEqual(errors, [], 'uncaught page errors');
   console.log('OK: button pause/resume, background keep and position guard on real playback (Chromium, fake plugins)');
 } finally {
