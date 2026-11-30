@@ -35,8 +35,27 @@ public class TrkMediaPlugin extends Plugin {
         sInstance = this;
     }
 
+    /**
+     * 2026-11-30：Activity が消えた（タスク削除・描画プロセス落ちの作り直し）。
+     * WebView と TrkPlayerPlugin の ExoPlayer も一緒に消えて音は止まるので、
+     * 消えたブリッジへ操作を送らないよう外し、サービスも止める（TrkMediaService.hostGone）。
+     */
+    @Override
+    protected void handleOnDestroy() {
+        if (sInstance == this) {
+            sInstance = null;
+            TrkMediaService.hostGone();
+        }
+        super.handleOnDestroy();
+    }
+
     @PluginMethod
     public void setState(PluginCall call) {
+        // A late message from an Activity being destroyed must not restart its service.
+        if (sInstance != this) {
+            call.resolve();
+            return;
+        }
         try {
             JSObject state = call.getObject("state");
             if (state == null) {

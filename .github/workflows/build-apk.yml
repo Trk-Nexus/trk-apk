@@ -36,6 +36,12 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      - name: Focus interruption regression tests (plain JVM)
+        run: |
+          mkdir -p "$RUNNER_TEMP/trk-focus-test"
+          javac -d "$RUNNER_TEMP/trk-focus-test" android/app/src/main/java/com/trk/agrg/TrkFocusResume.java android/app/src/test/java/com/trk/agrg/TrkFocusResumeTest.java
+          java -cp "$RUNNER_TEMP/trk-focus-test" com.trk.agrg.TrkFocusResumeTest
+
       - name: Install dependencies
         run: npm ci
 
