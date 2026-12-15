@@ -390,10 +390,12 @@
 
   function start() {
     installSwipe();
-    const compact = typeof document.getElementById === "function" ? document.getElementById("trkApkCompactEffects") : null;
-    if (compact && window.TrkApkUiPrefs) {
-      compact.checked = window.TrkApkUiPrefs.compactEffects;
-      compact.addEventListener("change", () => window.TrkApkUiPrefs.set("compactEffects", compact.checked));
+    for (const key of ["compactEffects", "trackGame", "outsideHold"]) {
+      const id = "trkApk" + key[0].toUpperCase() + key.slice(1);
+      const input = document.getElementById?.(id);
+      if (!input || !window.TrkApkUiPrefs) continue;
+      input.checked = window.TrkApkUiPrefs[key];
+      input.addEventListener("change", () => window.TrkApkUiPrefs.set(key, input.checked));
     }
     injectSettings();
     injectLibraryButton();

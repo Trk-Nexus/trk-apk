@@ -139,7 +139,20 @@ if (fs.existsSync(bridgeScript)) {
   const html = fs.readFileSync(indexFile, "utf8");
   const anchor = '<h3 data-i18n="secMystery"></h3>';
   if (html.split(anchor).length !== 2) throw new Error("Upstream mystery settings changed; review APK compact effects setting");
-  fs.writeFileSync(indexFile, html.replace(anchor, anchor + '\n            <label class="check"><input id="trkApkCompactEffects" type="checkbox"><span> 再生からエフェクトへ移動したときに簡略操作を表示する（既定OFF）</span></label>\n            <div class="hint">OFFではプレイヤーを閉じて通常のエフェクトタブを表示し、再生中の曲はそのまま続きます。</div>'));
+  fs.writeFileSync(indexFile, html.replace(anchor, anchor + `
+            <label class="check"><input id="trkApkTrackGame" type="checkbox"><span> ライブラリでイヤホンなどから曲を切り替えたとき、自動プレイならゲームを開始する（既定OFF）</span></label>
+            <label class="check"><input id="trkApkOutsideHold" type="checkbox"><span> プレイヤー以外の全画面でも長押しで巻き戻し・早送りする（既定OFF）</span></label>` + '\n            <label class="check"><input id="trkApkCompactEffects" type="checkbox"><span> 再生からエフェクトへ移動したときに簡略操作を表示する（既定OFF）</span></label>\n            <div class="hint">OFFではプレイヤーを閉じて通常のエフェクトタブを表示し、再生中の曲はそのまま続きます。</div>'));
+  // Check the phase before the handler returns to title, not after selection.
+  for (const [file, signature, song] of [
+    ["media-player-mode.js", "async function sessionSong(dir) {", "it"],
+    ["fx-dock.js", "async function goNext() {", "nx"]
+  ]) {
+    const condition = `if (core.settings.autoPlay && core.phase === "title" && core.videoReady && core.chart.length && core.currentSong === ${song}`;
+    patchFile(file, [
+      [signature, signature + '\n  const allowGame = core.phase !== "title" || window.TrkApkUiPrefs?.trackGame === true;'],
+      [condition, condition.replace("if (", "if (allowGame && ")]
+    ]);
+  }
   patchFile("media-player-mode.js", [
     ['function closeMedia(restore = true) {', 'function closeMedia(restore = true, keepPlayback = false) {'],
     ['  saveMediaPosition(); core.video.playbackRate = 1;', '  saveMediaPosition(); if (!keepPlayback) core.video.playbackRate = 1;'],
@@ -147,10 +160,10 @@ if (fs.existsSync(bridgeScript)) {
     ['else if (exitPlan === "keep" && !keepPip && window.Trk.library', 'else if (exitPlan === "keep" && !keepPip && !keepPlayback && window.Trk.library']
   ]);
   patchFile("video-max.js", [
-    ['let holdTimer = 0, holdTicks = 0, suppressHoldClick = false;', 'let holdTimer = 0, holdTicks = 0, suppressHoldClick = false;\nconst apkHoldAllowed = () => window._trkMediaPlayerMode !== true || !!(window.TrkApkUiPrefs && window.TrkApkUiPrefs.holdSeek);'],
-    ['if (!isOn || holdPointer === null || document.hidden) { stopHoldSeek(); return; }', 'if (!isOn || holdPointer === null || document.hidden || !apkHoldAllowed() || (window._trkMediaPlayerMode === true && holdTicks >= 60)) { stopHoldSeek(); return; }'],
-    ['function startHoldSeek(e) {\n  if (!isOn) return;', 'function startHoldSeek(e) {\n  if (!isOn || !apkHoldAllowed()) return;'],
-    ['stage.addEventListener("lostpointercapture", e => capturedPointers.delete(e.pointerId));', 'stage.addEventListener("lostpointercapture", e => { capturedPointers.delete(e.pointerId); if (e.pointerId === holdPointer) stopHoldSeek(); });\n  addEventListener("trk-apk-ui-prefs", () => { if (!apkHoldAllowed()) stopHoldSeek(); applyTexts(); });'],
+    ['let holdTimer = 0, holdTicks = 0, suppressHoldClick = false;', 'let holdTimer = 0, holdTicks = 0, suppressHoldClick = false;\nconst apkHoldAllowed = () => window._trkMediaPlayerMode === true ? window.TrkApkUiPrefs?.holdSeek : window.TrkApkUiPrefs?.outsideHold;\nconst apkTouchActive = () => !document.hidden && document.hasFocus() && window.TrkApkBackground?.interactive !== false;'],
+    ['if (!isOn || holdPointer === null || document.hidden) { stopHoldSeek(); return; }', 'if (!isOn || holdPointer === null || !apkTouchActive() || !apkHoldAllowed() || holdTicks >= 60) { stopHoldSeek(); return; }'],
+    ['function startHoldSeek(e) {\n  if (!isOn) return;', 'function startHoldSeek(e) {\n  if (!isOn || !apkTouchActive() || !apkHoldAllowed()) return;'],
+    ['stage.addEventListener("lostpointercapture", e => capturedPointers.delete(e.pointerId));', 'stage.addEventListener("lostpointercapture", e => { capturedPointers.delete(e.pointerId); if (e.pointerId === holdPointer) stopHoldSeek(); });\n  addEventListener("trk-apk-screen-off", stopHoldSeek);\n  addEventListener("pagehide", stopHoldSeek);\n  document.addEventListener("visibilitychange", () => { if (document.hidden) stopHoldSeek(); }, true);\n  addEventListener("trk-apk-ui-prefs", () => { if (!apkHoldAllowed()) stopHoldSeek(); applyTexts(); });'],
     ['  setI18n(hintNode, "videoMaxHint");', '  setI18n(hintNode, "videoMaxHint");\n  if (hintNode && !apkHoldAllowed()) { hintNode.textContent = tr("videoMaxHint").replace(/^.*?(?:　| · )/, ""); delete hintNode.dataset.i18n; }'],
     ['  root.hidden = false;\n  document.body.classList.add("videoMaxOpen");', '  root.hidden = false;\n  applyTexts();\n  document.body.classList.add("videoMaxOpen");']
   ]);

@@ -41,8 +41,8 @@
   } catch (_) {}
 
   /* APK-only interaction preferences. Available before the upstream UI scripts. */
-  const uiPrefKeys = { holdSeek: "trk_apk_media_hold_seek", effectsNow: "trk_apk_effects_now", compactEffects: "trk_apk_compact_effects" };
-  const uiPrefs = { holdSeek: false, effectsNow: true, compactEffects: false };
+  const uiPrefKeys = { trackGame: "trk_apk_track_game", outsideHold: "trk_apk_outside_hold", holdSeek: "trk_apk_media_hold_seek", effectsNow: "trk_apk_effects_now", compactEffects: "trk_apk_compact_effects" };
+  const uiPrefs = { trackGame: false, outsideHold: false, holdSeek: false, effectsNow: true, compactEffects: false };
   for (const key of Object.keys(uiPrefs)) {
     try {
       const value = localStorage.getItem(uiPrefKeys[key]);
@@ -50,6 +50,8 @@
     } catch (_) { /* defaults */ }
   }
   window.TrkApkUiPrefs = Object.freeze({
+    get trackGame() { return uiPrefs.trackGame; },
+    get outsideHold() { return uiPrefs.outsideHold; },
     get holdSeek() { return uiPrefs.holdSeek; },
     get effectsNow() { return uiPrefs.effectsNow; },
     get compactEffects() { return uiPrefs.compactEffects; },
@@ -80,6 +82,10 @@
     try { bgPrefs[k] = localStorage.getItem(BG_KEYS[k]) !== "pause"; } catch (_) { /* noop */ }
   }
   let screenOn = true;
+  function updateScreen(interactive) {
+    screenOn = interactive;
+    if (!interactive) window.dispatchEvent(new Event("trk-apk-screen-off"));
+  }
   let screenCheck = 0;
   let screenCheckPending = false;
   function displayPlugin() {
@@ -141,12 +147,13 @@
         if (check !== screenCheck) return;
         if (!st || typeof st.interactive !== "boolean") { failed(); return; }
         screenCheckPending = false;
-        screenOn = st.interactive;
+        updateScreen(st.interactive);
         if (document.hidden && bgInScope() && !bgAllowed(!screenOn)) bgPauseNow(screenOn ? "background off" : "screen-off off");
       }).catch(failed);
     } catch (_) { failed(); }
   }
   window.TrkApkBackground = Object.freeze({
+    get interactive() { return screenOn; },
     /* 互換：従来の1つの設定＝裏画面 */
     get enabled() { return bgPrefs.background; },
     setEnabled(enabled) { this.set("background", enabled); },
@@ -173,7 +180,7 @@
           if (!st || typeof st.interactive !== "boolean") return;
           // A broadcast supersedes any older in-flight getScreenState result.
           screenCheck++; screenCheckPending = false;
-          screenOn = st.interactive;
+          updateScreen(st.interactive);
           if (document.hidden && bgInScope() && !bgAllowed(!screenOn)) bgPauseNow(screenOn ? "background off" : "screen-off off");
         })).catch(() => {});
       }
