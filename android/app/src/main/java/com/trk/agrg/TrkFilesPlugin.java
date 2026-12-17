@@ -109,6 +109,17 @@ public class TrkFilesPlugin extends Plugin {
         }
     }
 
+    /**
+     * 2026-12-17：/trk-file 用。開けない理由を握りつぶさずに投げる
+     * （SecurityException＝共有の許可が無い／切れた、FileNotFoundException＝ファイルが無い）。
+     * 呼び出し側が「形式の問題」と「読めない問題」を分けて返せるようにする。
+     */
+    static AssetFileDescriptor openAssetOrThrow(Uri uri) throws java.io.FileNotFoundException {
+        ContentResolver cr = sResolver;
+        if (cr == null) throw new java.io.FileNotFoundException("resolver not ready");
+        return cr.openAssetFileDescriptor(uri, "r");
+    }
+
     @Override
     public void load() {
         try {

@@ -56,6 +56,9 @@ final class TrkPcmTranscoder {
     static final long MAX_DURATION_MS = 30L * 60L * 1000L;
     static final long CACHE_LIMIT_BYTES = 1024L * 1024L * 1024L;
     private static final long WATCHDOG_MS = 5L * 60L * 1000L;
+    /** 2026-12-17：音が1バイトも増えないまま、この時間が過ぎたら「進まない」としてエラーにする（5分待たせない）。 */
+    static final long STALL_MS = 20L * 1000L;
+    private static final long PART_STALE_MS = 60L * 60L * 1000L;
     private static final String DIR = "trk-pcm";
 
     private final Context ctx;
@@ -70,6 +73,8 @@ final class TrkPcmTranscoder {
     private boolean finished = false;
     private long durationMs = C.TIME_UNSET;
     private int lastPercent = -1;
+    private long lastFrames = -1;
+    private long lastGrowthAt = 0;
 
     private TrkPcmTranscoder(Context ctx, int extensionMode) {
         this.ctx = ctx.getApplicationContext();
@@ -107,7 +112,9 @@ final class TrkPcmTranscoder {
             l.onDone(t.outFile, readWavDurationMs(t.outFile), true);
             return t;
         }
-        t.partFile = new File(t.outFile.getPath() + ".part");
+        /* 2026-12-17：取り消した前の変換と同じ .part を取り合わないよう、変換ごとに別の名前にする */
+        t.partFile = new File(t.outFile.getPath() + "." + System.nanoTime() + ".part");
+        pruneStaleParts(ctx);
         t.thread = new HandlerThread("trk-pcm");
         t.thread.start();
         t.handler = new Handler(t.thread.getLooper());
@@ -126,6 +133,7 @@ final class TrkPcmTranscoder {
     }
 
     private void run(String uri, String mime) {
+        Logger.info("TrkPcm: starting transcode uri=" + uri + " mime=" + mime);
         try {
             sink = new CaptureSink(partFile);
             DefaultRenderersFactory rf = new DefaultRenderersFactory(ctx) {
@@ -143,36 +151,54 @@ final class TrkPcmTranscoder {
             player.addListener(new Player.Listener() {
                 @Override
                 public void onPlaybackStateChanged(int state) {
-                    if (state == Player.STATE_READY && durationMs == C.TIME_UNSET) {
-                        durationMs = player.getDuration();
-                        if (durationMs != C.TIME_UNSET && durationMs > MAX_DURATION_MS) {
-                            fail("too_long", "duration " + durationMs + "ms");
-                            return;
-                        }
-                        tickProgress();
-                    } else if (state == Player.STATE_ENDED) {
-                        succeed();
-                    }
+                    Logger.info("TrkPcm: playback state=" + state + " duration=" + (player == null ? -1 : player.getDuration()));
+                    if (state == Player.STATE_ENDED) succeed();
                 }
 
                 @Override
                 public void onPlayerError(PlaybackException error) {
-                    fail("decode", error.getErrorCodeName() + ": " + error.getMessage());
+                    Logger.error("TrkPcm: player error code=" + error.getErrorCodeName() + " msg=" + error.getMessage());
+                    fail(errorCodeOf(error), error.getErrorCodeName() + ": " + error.getMessage());
                 }
             });
             MediaItem.Builder mb = new MediaItem.Builder().setUri(Uri.parse(uri));
             if (mime != null && !mime.isEmpty() && !"application/octet-stream".equals(mime)) mb.setMimeType(mime);
             player.setMediaItem(mb.build());
             player.setVolume(1f);
+            Logger.info("TrkPcm: calling prepare()");
             player.prepare();
+            Logger.info("TrkPcm: calling play()");
             player.play();
+            /* 2026-12-17：進み具合と「進まない」見張りは READY を待たずに始める（READY に来ない不具合の取りこぼし防止） */
+            lastGrowthAt = android.os.SystemClock.elapsedRealtime();
+            handler.postDelayed(this::tickProgress, 250);
         } catch (Throwable t) {
+            Logger.error("TrkPcm: init error: " + t.getClass().getName() + ": " + t.getMessage());
             fail("init", String.valueOf(t));
         }
     }
 
     private void tickProgress() {
         if (finished || player == null) return;
+        if (durationMs == C.TIME_UNSET) {
+            long d = player.getDuration();
+            if (d != C.TIME_UNSET && d > 0) {
+                durationMs = d;
+                if (durationMs > MAX_DURATION_MS) {
+                    fail("too_long", "duration " + durationMs + "ms");
+                    return;
+                }
+            }
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        long frames = sink.bytesWritten();
+        if (frames != lastFrames) {
+            lastFrames = frames;
+            lastGrowthAt = now;
+        } else if (now - lastGrowthAt > STALL_MS) {
+            fail("stalled", "no audio for " + STALL_MS + "ms (state=" + player.getPlaybackState() + ", written=" + frames + ")");
+            return;
+        }
         if (durationMs != C.TIME_UNSET && durationMs > 0) {
             int p = (int) Math.max(0, Math.min(99, sink.writtenUs() / 10L / durationMs));
             if (p != lastPercent) {
@@ -221,6 +247,32 @@ final class TrkPcmTranscoder {
         }
         if (handler != null) handler.removeCallbacksAndMessages(null);
         if (thread != null) thread.quitSafely();
+    }
+
+    /** PlaybackException を JS 向けの短いコードへ（読めない＝許可・所在の問題は、形式の問題と分けて返す）。 */
+    static String errorCodeOf(PlaybackException e) {
+        if (e == null) return "decode";
+        switch (e.errorCode) {
+            case PlaybackException.ERROR_CODE_IO_NO_PERMISSION:
+                return "no_permission";
+            case PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND:
+                return "not_found";
+            default:
+                return "decode";
+        }
+    }
+
+    /** 取り消し・強制終了で残った古い .part を消す。 */
+    static void pruneStaleParts(Context ctx) {
+        File[] parts = cacheDir(ctx).listFiles((d, n) -> n.endsWith(".part"));
+        if (parts == null) return;
+        long now = System.currentTimeMillis();
+        for (File f : parts) {
+            if (now - f.lastModified() > PART_STALE_MS) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+        }
     }
 
     /** cache を上限以下に（いま作ったファイルは残す）。 */
@@ -387,7 +439,12 @@ final class TrkPcmTranscoder {
 
         @Override public void playToEndOfStream() { ended = true; }
         @Override public boolean isEnded() { return ended; }
-        @Override public boolean hasPendingData() { return false; }
+        /* 2026-12-17：Media3 1.11.1（1.8 より後）の MediaCodecAudioRenderer／DecoderAudioRenderer は、
+           isReady() を「AudioSink に未再生のデータがあるか（hasPendingData）」だけで決める
+           （1.8 までは「または デコーダー側の準備」も見ていた）。ここが常に false だと
+           レンダラーが一度も READY にならず、プレイヤーは BUFFERING のまま進まない
+           ＝「再生できる形に変換中… 0%」で止まる。書き始めてから終わりまでは「まだ流す音がある」と答える。 */
+        @Override public boolean hasPendingData() { return out != null && !ended; }
         @Override public void setPlaybackParameters(PlaybackParameters playbackParameters) { params = playbackParameters; }
         @Override public PlaybackParameters getPlaybackParameters() { return params; }
         @Override public void setSkipSilenceEnabled(boolean skipSilenceEnabled) { }

@@ -41,8 +41,8 @@
   } catch (_) {}
 
   /* APK-only interaction preferences. Available before the upstream UI scripts. */
-  const uiPrefKeys = { holdSeek: "trk_apk_media_hold_seek", effectsNow: "trk_apk_effects_now", compactEffects: "trk_apk_compact_effects" };
-  const uiPrefs = { holdSeek: false, effectsNow: true, compactEffects: false };
+  const uiPrefKeys = { holdSeek: "trk_apk_media_hold_seek", effectsNow: "trk_apk_effects_now", compactEffects: "trk_apk_compact_effects", noAutoGameFromHw: "trk_apk_no_auto_game_from_hw", holdSeekOutside: "trk_apk_hold_seek_outside" };
+  const uiPrefs = { holdSeek: false, effectsNow: true, compactEffects: false, noAutoGameFromHw: true, holdSeekOutside: false };
   for (const key of Object.keys(uiPrefs)) {
     try {
       const value = localStorage.getItem(uiPrefKeys[key]);
@@ -53,6 +53,8 @@
     get holdSeek() { return uiPrefs.holdSeek; },
     get effectsNow() { return uiPrefs.effectsNow; },
     get compactEffects() { return uiPrefs.compactEffects; },
+    get noAutoGameFromHw() { return uiPrefs.noAutoGameFromHw; },
+    get holdSeekOutside() { return uiPrefs.holdSeekOutside; },
     set(key, value) {
       if (!Object.prototype.hasOwnProperty.call(uiPrefs, key)) return;
       uiPrefs[key] = !!value;
@@ -1591,8 +1593,55 @@
     try { e.stopImmediatePropagation(); } catch (_) { /* noop */ }
     const token = fb.token;
     const playerMode = typeof globalThis !== "undefined" && globalThis._trkMediaPlayerMode === true;
-    if (unplayableMode === "native" && playerMode && trkPlayerPlugin()) startNativeFallback(v, src, uri);
-    else startConvert(v, src, uri, token, playerMode);
+    /* 2026-12-17：WebView の「形式に対応していない」（code 4）は、ファイルを読めなかったとき
+       （共有の許可切れ・移動・削除で /trk-file が 403/404）にも出る。変換やネイティブへ回す前に
+       1 バイトだけ読んで確かめ、読めなければ理由を出して上流へ返す（変換しても読めないので）。
+       確かめている間の play() は「曲の失敗」にしない（上流 Patch C の自動スキップ対策）。 */
+    fb.converting = true;
+    setWaitPlay();
+    probeReadable(src).then(status => {
+      if (token !== fb.token || fb.src !== src) return;   /* 確かめている間に別の曲へ移った */
+      if (status === 403 || status === 404) {
+        fb.converting = false;
+        clearWaitPlay();
+        console.warn("[trk-media] trk-file not readable (" + status + "); not converting uri=", uri);
+        notify(unreadableMessage(status === 403 ? "no_permission" : "not_found"));
+        fire(v, "error");                                 /* 上流が理由を出し、プレイヤーは自動で次へ */
+        return;
+      }
+      if (unplayableMode === "native" && playerMode && trkPlayerPlugin()) {
+        fb.converting = false;
+        const waited = !!fb.waitPlay;
+        clearWaitPlay();
+        startNativeFallback(v, src, uri);
+        if (waited) { try { v.play(); } catch (_) { /* noop */ } }
+      } else {
+        startConvert(v, src, uri, token, playerMode);
+      }
+    });
+  }
+
+  /* /trk-file を 1 バイトだけ読む。返り値は HTTP の状態（読めない環境・通信の失敗は 0＝「確かめられない」→ 従来どおり進める） */
+  function probeReadable(src) {
+    if (typeof fetch !== "function") return Promise.resolve(0);
+    let done = false;
+    return new Promise(resolve => {
+      const finish = st => { if (!done) { done = true; resolve(st); } };
+      setTimeout(() => finish(0), 3000);
+      try {
+        fetch(src, { headers: { Range: "bytes=0-0" }, cache: "no-store" })
+          .then(res => {
+            try { if (res.body && typeof res.body.cancel === "function") res.body.cancel().catch(() => {}); } catch (_) { /* noop */ }
+            finish(res ? res.status : 0);
+          })
+          .catch(() => finish(0));
+      } catch (_) { finish(0); }
+    });
+  }
+  function unreadableMessage(code) {
+    return code === "no_permission"
+      ? "🔒 この曲を読めません（共有の許可が切れたようです）。「📤 ミュージックフォルダを共有」で、そのフォルダを選び直してください"
+      : "🔒 この曲のファイルが見つかりません（移動・削除された可能性があります）。↻ 再スキャンしてください";
   }
 
   function startNativeFallback(v, src, uri) {
@@ -1623,18 +1672,27 @@
   let transcodeListenerOn = false;
   function startConvert(v, src, uri, token, playerMode) {
     const p = trkPlayerPlugin();
-    if (!p || typeof p.transcode !== "function") { fire(v, "error"); return; }
+    if (!p || typeof p.transcode !== "function") {
+      console.error("[trk-media] transcode not available, firing error");
+      fire(v, "error");
+      return;
+    }
     if (!transcodeListenerOn && typeof p.addListener === "function") {
       transcodeListenerOn = true;
       try {
-        Promise.resolve(p.addListener("transcode", ev => { if (fb.converting && ev) showConvert(ev.percent); }))
-          .catch(() => { transcodeListenerOn = false; });
+        Promise.resolve(p.addListener("transcode", ev => {
+          console.info("[trk-media] transcode progress", ev && ev.percent, "uri=", ev && ev.uri);
+          if (fb.converting && ev) showConvert(ev.percent);
+        }))
+          .catch(e => { console.error("[trk-media] addListener failed", e); transcodeListenerOn = false; });
       } catch (_) { transcodeListenerOn = false; }
     }
     fb.converting = true;
     setWaitPlay();          /* 変換中の play() は完了まで“曲の失敗”にしない（上流 Patch C の自動スキップ対策） */
     showConvert(0);
+    console.info("[trk-media] calling transcode uri=", uri, "mime=", srcMimeOf(src));
     Promise.resolve(p.transcode({ uri, mime: srcMimeOf(src) })).then(res => {
+      console.info("[trk-media] transcode done", res && res.uri, "cached=", res && res.cached);
       if (token !== fb.token || fb.src !== src) return;   /* 変換中に別の曲へ移った */
       fb.converting = false;
       hideConvert();
@@ -1646,12 +1704,16 @@
       clearFalseWarning(token);
       clearWaitPlay();
     }).catch(err => {
+      console.error("[trk-media] transcode failed", err && err.code, err && err.message);
       if (token !== fb.token || fb.src !== src) return;
       fb.converting = false;
       hideConvert();
       const waited = !!fb.waitPlay;       /* 変換中の play() を待っているか（ネイティブへ切り替えるなら鳴らし直す） */
       clearWaitPlay();
       const code = err && (err.code || err.message);
+      if (code === "superseded") return;
+      if (code === "no_permission" || code === "not_found") notify(unreadableMessage(code));
+      else if (code === "stalled" || code === "timeout") notify("⚠️ 変換が進まなかったため、この曲を飛ばします");
       if (playerMode && (code === "too_long" || code === "too_large") && trkPlayerPlugin()) {
         notify("⏱ 長い曲なので、ネイティブで再生します（この曲だけエフェクトなし）");
         startNativeFallback(v, src, uri);
@@ -2002,4 +2064,20 @@
       return out;
     }
   };
+})();
+
+// Error tracking for bugcheck command
+(() => {
+  if (!window.__trkRecentErrors) {
+    window.__trkRecentErrors = [];
+    const originalError = console.error;
+    console.error = function(...args) {
+      const msg = args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ');
+      window.__trkRecentErrors.push(`[${new Date().toISOString()}] ${msg}`);
+      if (window.__trkRecentErrors.length > 20) {
+        window.__trkRecentErrors.shift();
+      }
+      originalError.apply(console, args);
+    };
+  }
 })();

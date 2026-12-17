@@ -54,11 +54,278 @@
     }
   }
   function command(line) {
-    const match = /^\s*debug(?:\s+(.*?))?\s*$/i.exec(String(line));
-    if (!match) return null;
-    const name = (match[1] || "").trim().toLowerCase();
-    if (!name) return result("info", "APK プリセット: debug trk1（音量最大・設定を上書きして再読み込み）");
-    return apply(name);
+    const debugMatch = /^\s*debug(?:\s+(.*?))?\s*$/i.exec(String(line));
+    if (debugMatch) {
+      const name = (debugMatch[1] || "").trim().toLowerCase();
+      if (!name) return result("info", "APK プリセット: debug trk1（音量最大・設定を上書きして再読み込み）");
+      return apply(name);
+    }
+
+    const bugcheckMatch = /^\s*bugcheck(?:\s+(.*?))?\s*$/i.exec(String(line));
+    if (bugcheckMatch) {
+      const subcmd = (bugcheckMatch[1] || "").trim().toLowerCase();
+      return bugcheck(subcmd);
+    }
+
+    return null;
   }
+
+  function bugcheck(subcmd) {
+    const lines = [];
+    const core = window.Trk && window.Trk.core;
+
+    if (!subcmd || subcmd === "all" || subcmd === "status") {
+      lines.push("=== APK Bug Check ===");
+      lines.push("");
+
+      // Current song info
+      if (core && core.currentSong) {
+        lines.push("Current song: " + (core.currentSong.title || core.currentSong.base || "(no title)"));
+        lines.push("  file: " + (core.currentSong.file && core.currentSong.file.name || "(unknown)"));
+      } else {
+        lines.push("Current song: (none)");
+      }
+      lines.push("");
+
+      // Player mode
+      lines.push("Player mode: " + (window._trkMediaPlayerMode ? "YES" : "NO"));
+      lines.push("Phase: " + (core && core.phase || "(unknown)"));
+      lines.push("");
+
+      // Video element state
+      const video = core && core.video;
+      if (video) {
+        lines.push("Video element:");
+        lines.push("  src: " + (video.src || "(none)"));
+        lines.push("  paused: " + video.paused);
+        lines.push("  ended: " + video.ended);
+        lines.push("  readyState: " + video.readyState);
+        lines.push("  currentTime: " + video.currentTime.toFixed(2));
+        lines.push("  duration: " + (isFinite(video.duration) ? video.duration.toFixed(2) : "(unknown)"));
+        if (video.error) {
+          lines.push("  ERROR: code=" + video.error.code + " message=" + video.error.message);
+        }
+      }
+      lines.push("");
+
+      // Transcode state
+      if (window.__trkMediaShim) {
+        const shim = window.__trkMediaShim;
+        lines.push("Media shim:");
+        lines.push("  playbackState: " + shim.playbackState);
+        lines.push("  positionState: " + JSON.stringify(shim.positionState));
+      }
+      lines.push("");
+
+      // Native player
+      if (window.TrkNative && window.TrkNative.getPlayerStatus) {
+        try {
+          const status = window.TrkNative.getPlayerStatus();
+          lines.push("Native player:");
+          lines.push("  state: " + status.state);
+          lines.push("  position: " + (status.position / 1000).toFixed(2) + "s");
+          lines.push("  duration: " + (status.duration / 1000).toFixed(2) + "s");
+          if (status.error) {
+            lines.push("  ERROR: " + status.error);
+          }
+        } catch (e) {
+          lines.push("Native player: (error getting status: " + e.message + ")");
+        }
+      }
+      lines.push("");
+
+      // APK preferences
+      if (window.TrkApkUiPrefs) {
+        lines.push("APK preferences:");
+        lines.push("  holdSeek: " + window.TrkApkUiPrefs.holdSeek);
+        lines.push("  holdSeekOutside: " + window.TrkApkUiPrefs.holdSeekOutside);
+        lines.push("  effectsNow: " + window.TrkApkUiPrefs.effectsNow);
+        lines.push("  compactEffects: " + window.TrkApkUiPrefs.compactEffects);
+        lines.push("  noAutoGameFromHw: " + window.TrkApkUiPrefs.noAutoGameFromHw);
+      }
+      lines.push("");
+
+      // Background playback
+      if (window.TrkApkBackground) {
+        const bg = window.TrkApkBackground;
+        lines.push("Background playback:");
+        lines.push("  enabled: " + bg.enabled);
+        lines.push("  screenOff: " + bg.screenOff);
+        lines.push("  outside: " + bg.outside);
+      }
+      lines.push("");
+
+      lines.push("Commands:");
+      lines.push("  bugcheck uri       - Show current song URI details");
+      lines.push("  bugcheck transcode - Show transcode status");
+      lines.push("  bugcheck cache     - Show transcode cache info");
+      lines.push("  bugcheck permissions - Check URI permissions");
+      lines.push("  bugcheck logs      - Show recent debug logs");
+      lines.push("");
+
+      return result("info", lines.join("\n"));
+    }
+
+    if (subcmd === "uri") {
+      if (!core || !core.currentSong) {
+        return result("err", "曲が選択されていません。");
+      }
+      const video = core.video;
+      lines.push("=== URI Details ===");
+      lines.push("");
+      lines.push("Song file: " + (core.currentSong.file && core.currentSong.file.name || "(unknown)"));
+      lines.push("");
+      if (video) {
+        lines.push("Video src:");
+        lines.push("  " + video.src);
+        lines.push("");
+
+        // Parse the src
+        if (video.src && video.src.includes("/trk-file")) {
+          try {
+            const url = new URL(video.src);
+            const u = url.searchParams.get("u");
+            const m = url.searchParams.get("m");
+            lines.push("Parsed:");
+            lines.push("  content URI: " + (u || "(none)"));
+            lines.push("  MIME type: " + (m || "(none)"));
+            lines.push("");
+
+            // Try to get native URI
+            if (window.TrkNative && window.TrkNative.srcToNativeUri) {
+              const nativeUri = window.TrkNative.srcToNativeUri(video.src);
+              lines.push("Native URI: " + (nativeUri || "(conversion failed)"));
+            }
+          } catch (e) {
+            lines.push("Parse error: " + e.message);
+          }
+        }
+      }
+      return result("info", lines.join("\n"));
+    }
+
+    if (subcmd === "transcode") {
+      lines.push("=== Transcode Status ===");
+      lines.push("");
+
+      // Check if TrkPlayer plugin is available
+      if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.TrkPlayer) {
+        lines.push("TrkPlayer plugin: AVAILABLE");
+      } else {
+        lines.push("TrkPlayer plugin: NOT FOUND");
+      }
+      lines.push("");
+
+      // Try to get transcode status
+      if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.TrkPlayer) {
+        try {
+          const plugin = window.Capacitor.Plugins.TrkPlayer;
+          if (plugin.getTranscodeStatus) {
+            plugin.getTranscodeStatus().then(status => {
+              lines.push("Transcode status:");
+              lines.push("  " + JSON.stringify(status, null, 2));
+            }).catch(e => {
+              lines.push("Error getting status: " + e.message);
+            });
+          } else {
+            lines.push("getTranscodeStatus: NOT AVAILABLE");
+          }
+        } catch (e) {
+          lines.push("Error: " + e.message);
+        }
+      }
+      lines.push("");
+      lines.push("Check logcat for real-time transcode logs:");
+      lines.push("  adb logcat | grep -E 'TrkPcm:|trk-media'");
+      return result("info", lines.join("\n"));
+    }
+
+    if (subcmd === "cache") {
+      lines.push("=== Transcode Cache ===");
+      lines.push("");
+      lines.push("Cache location: /data/data/com.trk.agrg/cache/trk-pcm/");
+      lines.push("");
+
+      if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.TrkPlayer) {
+        try {
+          const plugin = window.Capacitor.Plugins.TrkPlayer;
+          if (plugin.getCacheStats) {
+            plugin.getCacheStats().then(stats => {
+              lines.push("Cache stats:");
+              lines.push("  files: " + (stats.fileCount || 0));
+              lines.push("  size: " + ((stats.totalSize || 0) / 1024 / 1024).toFixed(2) + " MB");
+              lines.push("  max size: " + ((stats.maxSize || 0) / 1024 / 1024).toFixed(2) + " MB");
+            }).catch(e => {
+              lines.push("Error: " + e.message);
+            });
+          } else {
+            lines.push("getCacheStats: NOT AVAILABLE");
+          }
+        } catch (e) {
+          lines.push("Error: " + e.message);
+        }
+      }
+      lines.push("");
+      lines.push("To clear cache:");
+      lines.push("  Settings → Options → 再生形式 → 変換キャッシュを消去");
+      return result("info", lines.join("\n"));
+    }
+
+    if (subcmd === "permissions") {
+      lines.push("=== URI Permissions ===");
+      lines.push("");
+
+      if (!core || !core.currentSong) {
+        return result("err", "曲が選択されていません。");
+      }
+
+      const video = core.video;
+      if (video && video.src && video.src.includes("/trk-file")) {
+        try {
+          const url = new URL(video.src);
+          const u = url.searchParams.get("u");
+          if (u && u.startsWith("content://")) {
+            lines.push("Content URI: " + u);
+            lines.push("");
+            lines.push("Permission check:");
+            lines.push("  URI scheme: " + u.split(":")[0]);
+            lines.push("  Authority: " + u.split("/")[2]);
+            lines.push("");
+            lines.push("Note: If transcoding fails at 0%, this URI may lack");
+            lines.push("persistable permissions. Try re-sharing the folder.");
+          } else {
+            lines.push("Not a content:// URI");
+          }
+        } catch (e) {
+          lines.push("Error parsing URI: " + e.message);
+        }
+      } else {
+        lines.push("No content URI found");
+      }
+
+      return result("info", lines.join("\n"));
+    }
+
+    if (subcmd === "logs") {
+      lines.push("=== Recent Debug Logs ===");
+      lines.push("");
+      lines.push("JavaScript logs are shown in the console.");
+      lines.push("For native logs, use:");
+      lines.push("  adb logcat | grep -E 'TrkPcm:|TrkMedia:|Capacitor'");
+      lines.push("");
+      lines.push("Recent JS errors:");
+      if (window.__trkRecentErrors && window.__trkRecentErrors.length > 0) {
+        for (const err of window.__trkRecentErrors) {
+          lines.push("  " + err);
+        }
+      } else {
+        lines.push("  (no recent errors)");
+      }
+      return result("info", lines.join("\n"));
+    }
+
+    return result("err", "Unknown bugcheck command: " + subcmd);
+  }
+
   window.TrkApkPresets = Object.freeze({ names: () => Object.keys(PRESETS), apply, command });
 })();

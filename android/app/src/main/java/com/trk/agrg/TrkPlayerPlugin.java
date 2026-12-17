@@ -396,6 +396,10 @@ public class TrkPlayerPlugin extends Plugin {
 
                 @Override
                 public void onError(String code, String message) {
+                    if (token != transcodeToken) {
+                        call.reject("superseded", "superseded");
+                        return;
+                    }
                     call.reject(message == null ? code : message, code);
                 }
             });

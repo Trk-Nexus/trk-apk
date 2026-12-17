@@ -147,7 +147,7 @@ if (fs.existsSync(bridgeScript)) {
     ['else if (exitPlan === "keep" && !keepPip && window.Trk.library', 'else if (exitPlan === "keep" && !keepPip && !keepPlayback && window.Trk.library']
   ]);
   patchFile("video-max.js", [
-    ['let holdTimer = 0, holdTicks = 0, suppressHoldClick = false;', 'let holdTimer = 0, holdTicks = 0, suppressHoldClick = false;\nconst apkHoldAllowed = () => window._trkMediaPlayerMode !== true || !!(window.TrkApkUiPrefs && window.TrkApkUiPrefs.holdSeek);'],
+    ['let holdTimer = 0, holdTicks = 0, suppressHoldClick = false;', 'let holdTimer = 0, holdTicks = 0, suppressHoldClick = false;\nconst apkHoldAllowed = () => {\n  const inPlayer = window._trkMediaPlayerMode === true;\n  const holdSeekPref = !!(window.TrkApkUiPrefs && window.TrkApkUiPrefs.holdSeek);\n  const holdOutsidePref = !!(window.TrkApkUiPrefs && window.TrkApkUiPrefs.holdSeekOutside);\n  /* プレイヤー内: holdSeek 設定が ON のときだけ許可 */\n  if (inPlayer) return holdSeekPref;\n  /* プレイヤー外: holdSeekOutside 設定が ON のときだけ許可（既定OFF） */\n  return holdOutsidePref;\n};'],
     ['if (!isOn || holdPointer === null || document.hidden) { stopHoldSeek(); return; }', 'if (!isOn || holdPointer === null || document.hidden || !apkHoldAllowed() || (window._trkMediaPlayerMode === true && holdTicks >= 60)) { stopHoldSeek(); return; }'],
     ['function startHoldSeek(e) {\n  if (!isOn) return;', 'function startHoldSeek(e) {\n  if (!isOn || !apkHoldAllowed()) return;'],
     ['stage.addEventListener("lostpointercapture", e => capturedPointers.delete(e.pointerId));', 'stage.addEventListener("lostpointercapture", e => { capturedPointers.delete(e.pointerId); if (e.pointerId === holdPointer) stopHoldSeek(); });\n  addEventListener("trk-apk-ui-prefs", () => { if (!apkHoldAllowed()) stopHoldSeek(); applyTexts(); });'],
@@ -160,6 +160,22 @@ if (fs.existsSync(bridgeScript)) {
     ['now.hidden = !open;', 'now.hidden = !open && !(window.TrkApkUiPrefs && window.TrkApkUiPrefs.effectsNow);'],
     ['nowName.textContent = core.currentSong && title ? title.textContent : text.noTrack;', 'const song = core.currentSong;\n    const meta = song && window.Trk.library && window.Trk.library.songDisplayMeta ? window.Trk.library.songDisplayMeta(song) : null;\n    nowName.textContent = song ? ((open && title && title.textContent) || (meta && meta.title) || song.title || core.baseName(core.mediaName) || "trk!") : text.noTrack;'],
     ['if (core.video) for (const event of ["play", "pause", "ended"]) core.video.addEventListener(event, syncEffects);', 'if (core.video) for (const event of ["play", "pause", "ended"]) core.video.addEventListener(event, syncEffects);\n  addEventListener("trk-apk-ui-prefs", syncEffects);']
+  ]);
+  /* 2026-12-17: イヤホン操作でゲームモードに入らない（❓謎設定 noAutoGameFromHw） */
+  patchFile("media-player-mode.js", [
+    ['act("previoustrack", () => mediaActive() ? stepMedia(-1) : sessionSong(-1));',
+     'act("previoustrack", () => mediaActive() ? stepMedia(-1) : (window.TrkApkUiPrefs && window.TrkApkUiPrefs.noAutoGameFromHw ? apkSessionSongNoAuto(-1) : sessionSong(-1)));'],
+    ['act("nexttrack", () => mediaActive() ? stepMedia(1) : sessionSong(1));',
+     'act("nexttrack", () => mediaActive() ? stepMedia(1) : (window.TrkApkUiPrefs && window.TrkApkUiPrefs.noAutoGameFromHw ? apkSessionSongNoAuto(1) : sessionSong(1)));'],
+    ['function installMediaSession() {\n  const ms = navigator.mediaSession; if (!ms) return;',
+     '/* 🎧 trk-apk: イヤホンの次/前の操作でゲームを始めない（❓謎設定 noAutoGameFromHw） */\nasync function apkSessionSongNoAuto(dir) {\n  const pick = dir > 0 ? window.Trk.library.nextSong : window.Trk.library.prevSong;\n  if (typeof pick !== "function" || typeof selectSong !== "function") return;\n  const it = pick(); if (!it) return;\n  if (core.phase !== "title" && typeof toTitle === "function") window.Trk.play.toTitle();\n  await window.Trk.library.selectSong(it);\n  /* autoPlay を見ない: イヤホン操作ではゲームを始めない */\n}\nfunction installMediaSession() {\n  const ms = navigator.mediaSession; if (!ms) return;']
+  ]);
+  /* 2026-12-17: fx-dock の goNext も同じ問題を持つ（タイトル画面で次の曲 → autoPlay でゲーム開始） */
+  patchFile("fx-dock.js", [
+    ['setAct("nexttrack", () => { goNext(); });',
+     'setAct("nexttrack", () => { if (window.TrkApkUiPrefs && window.TrkApkUiPrefs.noAutoGameFromHw) { apkGoNextNoAuto(); } else { goNext(); } });'],
+    ['async function goNext() {',
+     '/* 🎧 trk-apk: イヤホンの次の曲でゲームを始めない */\nasync function apkGoNextNoAuto() {\n  if (typeof nextSong !== "function" || typeof selectSong !== "function") return;\n  const nx = nextSong(); if (!nx) return;\n  if (core.phase !== "title") window.Trk.play.toTitle();\n  await selectSong(nx);\n  /* autoPlay を見ない: イヤホン操作ではゲームを始めない */\n}\nasync function goNext() {']
   ]);
 }
 

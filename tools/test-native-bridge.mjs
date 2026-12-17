@@ -118,6 +118,9 @@ globalThis.fetch = async (url, init = {}) => {
   if (!s.includes("/trk-file?")) return __realFetch(url, init);
   fetchCalls++;
   if (fetchMode === "fail") throw new TypeError("Failed to fetch");
+  /* 2026-12-17：共有の許可切れ（TrkFileServer が 403）・ファイルなし（404） */
+  if (fetchMode === "forbidden") return { status: 403, async arrayBuffer() { return new ArrayBuffer(0); } };
+  if (fetchMode === "missing") return { status: 404, async arrayBuffer() { return new ArrayBuffer(0); } };
   const u = new globalThis.__RealURL(s);
   const target = u.searchParams.get("u");
   const body = target === "content://x/big.flac" ? Buffer.alloc(BIG, 7) : DATA;
@@ -524,6 +527,44 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
     assert(t.up() === 1, "変換できなかったことは上流へ error で1回だけ伝える");
     TP.transcodeMode = "ok";
     TP.transcode = origTranscode;
+  }
+
+  /* 2026-12-17：/trk-file が読めない（403＝許可切れ／404＝ファイルなし）ときは変換へ回さず、理由を出して上流へ */
+  for (const [mode, label] of [["forbidden", "403（共有の許可切れ）"], ["missing", "404（ファイルなし）"]]) {
+    fetchMode = mode; TP.calls.length = 0;
+    const toasts = [];
+    const prevPlay = globalThis.Trk;
+    globalThis.Trk = Object.assign({}, prevPlay || {}, { play: Object.assign({}, (prevPlay && prevPlay.play) || {}, { showToast: m => toasts.push(m) }) });
+    t = mkVideo(); t.v.src = alac; t.v.dispatchEvent(new Event("error"));
+    let s3 = null;
+    const p3 = t.v.play().then(() => { s3 = "resolved"; }, () => { s3 = "rejected"; });
+    for (let i = 0; i < 6; i++) await tick();
+    await p3;
+    assert(!TP.calls.some(c => c[0] === "transcode"), label + "：変換を始めない（0% のまま待たせない）");
+    assert(t.up() === 1, label + "：上流へ error を1回だけ渡す（理由表示・自動スキップ）");
+    assert(s3 === "resolved", label + "：確かめている間の play() は保留し、そのあと解決（曲のせいにしない）");
+    assert(toasts.some(m => m.includes("🔒")), label + "：読めない理由を知らせる");
+    assert(!document.getElementById || !document.getElementById("trkConvertPill"), label + "：「変換中」の表示を出さない");
+    globalThis.Trk = prevPlay;
+  }
+  fetchMode = "ok";
+
+  /* 2026-12-17：ネイティブ側が「進まない／許可なし」で失敗したときも、上流へ1回だけ返す */
+  for (const code of ["stalled", "no_permission"]) {
+    TP.calls.length = 0;
+    TP.transcode = function (a) { this.calls.push(["transcode", a.uri]); return Promise.reject(Object.assign(new Error(code), { code })); };
+    t = mkVideo(); t.v.src = alac; t.v.dispatchEvent(new Event("error"));
+    for (let i = 0; i < 6; i++) await tick();
+    assert(TP.calls.some(c => c[0] === "transcode") && t.up() === 1, "変換の失敗（" + code + "）は上流へ error で1回だけ");
+  }
+  TP.transcode = origTranscode;
+
+  /* 2026-12-17：Media3 1.11.1（1.8 より後）はレンダラーの準備を AudioSink.hasPendingData() だけで決める。
+     変換用の CaptureSink がここで false を返すと BUFFERING のまま 0% で止まる（回帰防止の静的確認） */
+  {
+    const pcm = readFileSync(join(root, "android", "app", "src", "main", "java", "com", "trk", "agrg", "TrkPcmTranscoder.java"), "utf8");
+    assert(/hasPendingData\(\)\s*\{\s*return out != null && !ended;\s*\}/.test(pcm), "変換の AudioSink は書いている間「未再生のデータあり」と答える（READY に進む）");
+    assert(/STALL_MS/.test(pcm) && /"stalled"/.test(pcm), "変換が進まないときは 20 秒でエラーにする（0% のまま待たせない）");
   }
 
   /* 端末の曲以外（blob:）・読み込み失敗（code 2）は触らない */
@@ -1396,6 +1437,66 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
     `skins/*.css と TrkSkin.themes() が同じ: ${cssFiles.join(",")} / ${S.themes().join(",")}`);
   const stageJs = readFileSync(join(root, "tools", "prepare-mobile-web.mjs"), "utf8");
   assert(stageJs.includes("apk-skin.js"), "staging が apk-skin.js を読み込ませる");
+}
+
+/* ============ 2026-12-17: イヤホン操作のゲーム開始防止・長押しシークの外制限 ============ */
+{
+  /* TrkApkUiPrefs に新しいキーがある */
+  const P = globalThis.TrkApkUiPrefs;
+  assert(P && typeof P.noAutoGameFromHw === "boolean", "noAutoGameFromHw が TrkApkUiPrefs にある");
+  assert(P && typeof P.holdSeekOutside === "boolean", "holdSeekOutside が TrkApkUiPrefs にある");
+  assert(P.noAutoGameFromHw === true, "noAutoGameFromHw の既定は true（ゲームを始めない）");
+  assert(P.holdSeekOutside === false, "holdSeekOutside の既定は false（プレイヤー外では長押しシークを使わない）");
+
+  /* 設定の保存・読み込み */
+  P.set("noAutoGameFromHw", false);
+  assert(localStorage.getItem("trk_apk_no_auto_game_from_hw") === "0", "noAutoGameFromHw を OFF で保存");
+  P.set("noAutoGameFromHw", true);
+  assert(localStorage.getItem("trk_apk_no_auto_game_from_hw") === "1", "noAutoGameFromHw を ON で保存");
+  P.set("holdSeekOutside", true);
+  assert(localStorage.getItem("trk_apk_hold_seek_outside") === "1", "holdSeekOutside を ON で保存");
+  P.set("holdSeekOutside", false);
+  assert(localStorage.getItem("trk_apk_hold_seek_outside") === "0", "holdSeekOutside を OFF で保存");
+
+  /* ステージング後のファイルに新しい関数がある */
+  const playerStaged = readFileSync(join(root, "mobile-web", "js", "media-player-mode.js"), "utf8");
+  assert(playerStaged.includes("apkSessionSongNoAuto"), "media-player-mode.js に apkSessionSongNoAuto がある");
+  assert(playerStaged.includes("noAutoGameFromHw"), "media-player-mode.js が noAutoGameFromHw を参照");
+  assert(playerStaged.includes("apkSessionSongNoAuto(-1)"), "previoustrack が apkSessionSongNoAuto を使う");
+  assert(playerStaged.includes("apkSessionSongNoAuto(1)"), "nexttrack が apkSessionSongNoAuto を使う");
+  /* autoPlay を呼ばないことを確認（コメントは除く） */
+  const noAutoBody = playerStaged.match(/async function apkSessionSongNoAuto\(dir\)[\s\S]*?\n\}/);
+  assert(noAutoBody && !noAutoBody[0].includes("startGame"), "apkSessionSongNoAuto は startGame を呼ばない");
+  assert(noAutoBody && !noAutoBody[0].includes("core.settings.autoPlay"), "apkSessionSongNoAuto は autoPlay 設定を参照しない");
+
+  const dockStaged = readFileSync(join(root, "mobile-web", "js", "fx-dock.js"), "utf8");
+  assert(dockStaged.includes("apkGoNextNoAuto"), "fx-dock.js に apkGoNextNoAuto がある");
+  assert(dockStaged.includes("noAutoGameFromHw"), "fx-dock.js が noAutoGameFromHw を参照");
+
+  const videoMaxStaged = readFileSync(join(root, "mobile-web", "js", "video-max.js"), "utf8");
+  assert(videoMaxStaged.includes("holdSeekOutside"), "video-max.js が holdSeekOutside を参照");
+  /* apkHoldAllowed がプレイヤー外で holdSeekOutside を見ること */
+  const holdAllowedMatch = videoMaxStaged.match(/const apkHoldAllowed[\s\S]*?return holdOutsidePref;\s*\n\s*\}/);
+  assert(holdAllowedMatch, "apkHoldAllowed が holdOutsidePref を返す分岐を持つ");
+
+  /* apk-ux.js に新しい設定の UI がある */
+  const uxSrc = readFileSync(join(root, "apk", "js", "apk-ux.js"), "utf8");
+  assert(uxSrc.includes("noAutoGameFromHw"), "apk-ux.js に noAutoGameFromHw の UI がある");
+  assert(uxSrc.includes("holdSeekOutside"), "apk-ux.js に holdSeekOutside の UI がある");
+}
+
+/* ============ 2026-12-17: bugcheck コマンド ============ */
+{
+  const presetsSrc = readFileSync(join(root, "apk", "js", "apk-presets.js"), "utf8");
+  assert(presetsSrc.includes("function bugcheck"), "apk-presets.js に bugcheck 関数がある");
+  assert(presetsSrc.includes("bugcheck uri"), "bugcheck uri コマンドがある");
+  assert(presetsSrc.includes("bugcheck transcode"), "bugcheck transcode コマンドがある");
+  assert(presetsSrc.includes("bugcheck cache"), "bugcheck cache コマンドがある");
+  assert(presetsSrc.includes("bugcheck permissions"), "bugcheck permissions コマンドがある");
+  assert(presetsSrc.includes("bugcheck logs"), "bugcheck logs コマンドがある");
+
+  const bridgeSrc = readFileSync(join(root, "apk", "js", "native-bridge.js"), "utf8");
+  assert(bridgeSrc.includes("__trkRecentErrors"), "native-bridge.js にエラー追跡がある");
 }
 
 console.log(failed ? `\n${failed} test(s) FAILED` : "\nall tests passed");
