@@ -431,8 +431,102 @@
       };
     }
 
-    /* ネイティブ→JS（通知・ロック画面・Bluetooth の操作の受け口） */
-    window.TrkMediaDispatch = function (action, data) {
+    /* ================= 2026-12-17：イヤホンの物理ボタンの割り当て =================
+     * ネイティブは物理ボタン（Bluetooth・有線イヤホン）を「どのキーが押されたか」だけ送る（hwkey）。
+     * 何をするかはここで決める。既定は Shokz OpenRun Pro 2 を基準にした割り当て：
+     *   多機能ボタン 1 回 … 本体は PLAY／PAUSE（または PLAY_PAUSE）を送る → いまの状態を見て切り替え
+     *                       （本体が覚えている再生状態がずれていても、押すたびに必ず逆になる）
+     *   多機能ボタン 2 回 … NEXT     → 次の曲
+     *   多機能ボタン 3 回 … PREVIOUS → 前の曲
+     *   音量＋／− … 本体と Android が端末の音量として扱う（AVRCP の絶対音量）。アプリにはキーとして届かない。
+     *   多機能ボタン長押し … 本体が音声アシスタントを呼ぶ（アプリには届かない）。
+     * 「標準（キーどおり）」は PLAY＝再生、PAUSE＝一時停止のまま。「カスタム」は キーごとに選べる。 */
+    const BUTTON_KEYS = Object.freeze(["playpause", "play", "pause", "next", "previous", "ff", "rew"]);
+    const BUTTON_ACTIONS = Object.freeze(["toggle", "play", "pause", "nexttrack", "previoustrack", "restartorprevious", "seekforward", "seekbackward", "none"]);
+    const BUTTON_PROFILES = Object.freeze({
+      "shokz-orp2": Object.freeze({ playpause: "toggle", play: "toggle", pause: "toggle", next: "nexttrack", previous: "previoustrack", ff: "seekforward", rew: "seekbackward" }),
+      standard: Object.freeze({ playpause: "toggle", play: "play", pause: "pause", next: "nexttrack", previous: "previoustrack", ff: "seekforward", rew: "seekbackward" })
+    });
+    const BUTTON_STORE = "trk_apk_buttons";
+    const buttonLog = [];
+    function readButtonPrefs() {
+      let raw = null;
+      try { raw = JSON.parse(localStorage.getItem(BUTTON_STORE) || "null"); } catch (_) { raw = null; }
+      const profile = raw && (raw.profile === "custom" || BUTTON_PROFILES[raw.profile]) ? raw.profile : "shokz-orp2";
+      const custom = Object.assign({}, BUTTON_PROFILES["shokz-orp2"]);
+      if (raw && raw.custom && typeof raw.custom === "object") {
+        for (const k of BUTTON_KEYS) if (BUTTON_ACTIONS.includes(raw.custom[k])) custom[k] = raw.custom[k];
+      }
+      return { profile, custom };
+    }
+    let buttonPrefs = readButtonPrefs();
+    function buttonMap() { return buttonPrefs.profile === "custom" ? buttonPrefs.custom : BUTTON_PROFILES[buttonPrefs.profile]; }
+    function saveButtonPrefs() {
+      try { localStorage.setItem(BUTTON_STORE, JSON.stringify(buttonPrefs)); } catch (_) { /* noop */ }
+      try { window.dispatchEvent(new Event("trk-apk-buttons")); } catch (_) { /* noop */ }
+    }
+    function hwAction(key) {
+      const action = BUTTON_KEYS.includes(key) ? buttonMap()[key] : "";
+      if (action !== "restartorprevious") return action || "none";
+      try {
+        const v = document.getElementById("video");
+        return v && (Number(v.currentTime) || 0) > 3 ? "restart" : "previoustrack";
+      } catch (_) { return "previoustrack"; }
+    }
+    window.TrkApkButtons = Object.freeze({
+      keys: BUTTON_KEYS, actions: BUTTON_ACTIONS, profiles: Object.keys(BUTTON_PROFILES).concat("custom"),
+      get profile() { return buttonPrefs.profile; },
+      map: () => Object.assign({}, buttonMap()),
+      setProfile(name) {
+        if (name !== "custom" && !BUTTON_PROFILES[name]) return false;
+        if (name === "custom" && buttonPrefs.profile !== "custom") buttonPrefs.custom = Object.assign({}, buttonMap());
+        buttonPrefs.profile = name; saveButtonPrefs(); return true;
+      },
+      assign(key, action) {
+        if (!BUTTON_KEYS.includes(key) || !BUTTON_ACTIONS.includes(action)) return false;
+        if (buttonPrefs.profile !== "custom") buttonPrefs.custom = Object.assign({}, buttonMap());
+        buttonPrefs.profile = "custom"; buttonPrefs.custom[key] = action; saveButtonPrefs(); return true;
+      },
+      resolve: hwAction,
+      log: () => buttonLog.slice()
+    });
+
+    /* ネイティブ→JS（通知・ロック画面・Bluetooth の操作の受け口）。
+       2026-12-17：上流 media-player-mode.js（trk330）が window.TrkMediaDispatch を上書きしていた。
+       上流の関数は toggle／play／pause 以外を「toggle」に読み替えるため、イヤホンの 2 回押し（次の曲）・
+       3 回押し（前の曲）・通知やロック画面の次／前・シークが、どれも再生／一時停止の切り替えになっていた。
+       ここでは window.TrkMediaDispatch を APK の受け口に固定し、上流が入れた関数は再生／一時停止の
+       判断（ゲーム中はプレイ側へ・自動再開の取り消し）にだけ使う。 */
+    let upstreamDispatch = null;
+    const apkDispatch = function (action, data) {
+      if (action === "hwkey") {
+        const key = String((data && data.key) || "");
+        const resolved = hwAction(key);
+        buttonLog.push({ at: Date.now(), key, code: data && data.code, action: resolved, profile: buttonPrefs.profile });
+        if (buttonLog.length > 50) buttonLog.splice(0, buttonLog.length - 50);
+        try { healthAdd("button", key + " → " + resolved); } catch (_) { /* noop */ }
+        console.info("[trk-btn]", key, "(" + (data && data.code) + ") →", resolved, "[" + buttonPrefs.profile + "]");
+        if (resolved === "none") return;
+        if (resolved === "restart") {
+          try { const v = document.getElementById("video"); if (v) v.currentTime = 0; } catch (_) { /* noop */ }
+          return;
+        }
+        action = resolved; data = {};
+      }
+      if ((action === "toggle" || action === "play" || action === "pause") && typeof upstreamDispatch === "function") {
+        try { console.info("[trk-media] dispatch", action, "(upstream)"); upstreamDispatch(action); } catch (e) { console.warn("[trk-media] upstream dispatch failed", action, e); }
+        return;
+      }
+      return legacyDispatch(action, data);
+    };
+    try {
+      Object.defineProperty(window, "TrkMediaDispatch", {
+        configurable: true, enumerable: true,
+        get() { return apkDispatch; },
+        set(fn) { if (typeof fn === "function" && fn !== apkDispatch) upstreamDispatch = fn; }
+      });
+    } catch (_) { window.TrkMediaDispatch = apkDispatch; }
+    const legacyDispatch = function (action, data) {
       if (action === "toggle") {
         // A headset toggle arrives asynchronously: use the live player state,
         // rather than the potentially stale native MediaSession snapshot.

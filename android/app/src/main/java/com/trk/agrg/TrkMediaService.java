@@ -192,35 +192,17 @@ public class TrkMediaService extends Service {
     /** Handle explicit Android transport key codes from either MediaSession or its receiver fallback. */
     static boolean handleMediaKey(int keyCode, int action, int repeatCount) {
         int command = TrkMediaKeys.classify(keyCode, action, repeatCount);
-        switch (command) {
-            case TrkMediaKeys.TOGGLE:
-                cancelFocusResumeIfRunning();
-                dispatchJs("toggle", "{}");
-                return true;
-            case TrkMediaKeys.PLAY:
-                cancelFocusResumeIfRunning();
-                dispatchJs("play", "{}");
-                return true;
-            case TrkMediaKeys.PAUSE:
-                userPause();
-                return true;
-            case TrkMediaKeys.NEXT:
-                dispatchJs("nexttrack", "{}");
-                return true;
-            case TrkMediaKeys.PREVIOUS:
-                dispatchJs("previoustrack", "{}");
-                return true;
-            case TrkMediaKeys.FAST_FORWARD:
-                dispatchJs("seekforward", "{\"seekOffset\":10}");
-                return true;
-            case TrkMediaKeys.REWIND:
-                dispatchJs("seekbackward", "{\"seekOffset\":10}");
-                return true;
-            case TrkMediaKeys.CONSUME:
-                return true;
-            default:
-                return false;
-        }
+        if (command == TrkMediaKeys.PASS) return false;
+        if (command == TrkMediaKeys.CONSUME) return true;
+        String key = TrkMediaKeys.keyName(command);
+        if (key == null) return false;
+        /* 2026-12-17: physical buttons send only which key was pressed. What it does is the
+           user's button profile in JS (window.TrkApkButtons; default Shokz OpenRun Pro 2:
+           play/pause keys toggle by the live state, next/previous skip). A key press is the
+           user's own action, so a pending focus auto-resume is cancelled first. */
+        cancelFocusResumeIfRunning();
+        dispatchJs("hwkey", "{\"key\":\"" + key + "\",\"code\":" + keyCode + "}");
+        return true;
     }
 
     private static void cancelFocusResumeIfRunning() {

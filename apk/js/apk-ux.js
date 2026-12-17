@@ -298,7 +298,39 @@
       fileRow.append(openBrowse);
 
       /* 🔄 2026-12-17: presetRow は緊急復旧タブに移動（apk-ux.jsからは削除） */
-      wrap.append(...backgroundRows, backgroundHint, stableRow, stableHint, ...interactionRows, orientRow, swipeRow, hint, fileRow);
+      /* 2026-12-17：🎧 イヤホンの物理ボタンの割り当て（既定＝Shokz OpenRun Pro 2 基準） */
+      const buttonRows = [];
+      const btnApi = window.TrkApkButtons;
+      if (btnApi) {
+        const KEY_TEXT = { playpause: "再生/一時停止キー（有線の1ボタン含む）", play: "PLAY（OpenRun Pro 2 の1回押し・停止中）", pause: "PAUSE（OpenRun Pro 2 の1回押し・再生中）",
+          next: "次へ（OpenRun Pro 2 の2回押し）", previous: "前へ（OpenRun Pro 2 の3回押し）", ff: "早送りキー", rew: "巻き戻しキー" };
+        const ACTION_TEXT = { toggle: "再生/一時停止（いまの状態の逆）", play: "再生", pause: "一時停止", nexttrack: "次の曲", previoustrack: "前の曲",
+          restartorprevious: "曲の頭へ（3秒以内なら前の曲）", seekforward: "10秒進む", seekbackward: "10秒戻る", none: "何もしない" };
+        const PROFILE_TEXT = { "shokz-orp2": "Shokz OpenRun Pro 2（基準・既定）", standard: "標準（キーどおり）", custom: "カスタム" };
+        buttonRows.push(el("h3", "", "🎧 イヤホンのボタン"));
+        const profRow = el("div", "trkApkRow"), profLabel = el("label", "", "割り当て "), profSel = el("select", "");
+        profSel.id = "trkApkButtonProfile";
+        for (const name of btnApi.profiles) { const o = el("option", "", PROFILE_TEXT[name] || name); o.value = name; profSel.append(o); }
+        profLabel.append(profSel); profRow.append(profLabel); buttonRows.push(profRow);
+        const keySelects = {};
+        for (const key of btnApi.keys) {
+          const row = el("div", "trkApkRow"), label = el("label", "", KEY_TEXT[key] + " "), sel = el("select", "");
+          sel.id = "trkApkButton_" + key; sel.dataset.key = key;
+          for (const a of btnApi.actions) { const o = el("option", "", ACTION_TEXT[a] || a); o.value = a; sel.append(o); }
+          sel.addEventListener("change", () => { btnApi.assign(key, sel.value); syncButtons(); });
+          label.append(sel); row.append(label); buttonRows.push(row); keySelects[key] = sel;
+        }
+        const syncButtons = () => {
+          profSel.value = btnApi.profile;
+          const m = btnApi.map();
+          for (const key of btnApi.keys) keySelects[key].value = m[key];
+        };
+        profSel.addEventListener("change", () => { btnApi.setProfile(profSel.value); syncButtons(); });
+        addEventListener("trk-apk-buttons", syncButtons);
+        syncButtons();
+        buttonRows.push(el("div", "hint", "音量＋／−はイヤホン本体と Android が端末の音量として処理します（アプリには届かないため割り当てられません）。多機能ボタンの長押しは音声アシスタントです。どのキーが届いたかは ⌨ の bugcheck buttons で確かめられます。項目を変えるとカスタムになります。"));
+      }
+      wrap.append(...backgroundRows, backgroundHint, stableRow, stableHint, ...interactionRows, ...buttonRows, orientRow, swipeRow, hint, fileRow);
       box.insertAdjacentElement("afterend", wrap);
       setSwipe(swipeMode, true);
       updateHints();

@@ -166,6 +166,7 @@
       lines.push("  bugcheck permissions - Check URI permissions");
       lines.push("  bugcheck logs      - Show recent debug logs");
       lines.push("  bugcheck playback  - Playback health (drift / jumps / unasked pauses)");
+      lines.push("  bugcheck buttons   - Headset buttons (keys received, mapped actions)");
       lines.push("");
 
       return result("info", lines.join("\n"));
@@ -187,6 +188,26 @@
       }
       lines.push("");
       lines.push("drift＝速さのずれ、jump＝飛び、pause(unasked)＝頼んでいない停止。bugcheck playback clear で消去。");
+      return result("info", lines.join("\n"));
+    }
+    if (subcmd === "buttons") {
+      /* 2026-12-17：イヤホンの物理ボタン（どのキーが届き、何をしたか） */
+      const b = window.TrkApkButtons;
+      if (!b) return result("err", "ボタンの割り当てが読み込まれていません。");
+      const m = b.map();
+      lines.push("=== Headset buttons ===");
+      lines.push("profile: " + b.profile);
+      lines.push("map: " + b.keys.map(k => k + "→" + m[k]).join("  "));
+      lines.push("");
+      const rows = b.log();
+      if (!rows.length) lines.push("(まだキーは届いていません。イヤホンのボタンを押してからもう一度)");
+      for (const r of rows.slice(-20)) {
+        const d = new Date(r.at);
+        const hh = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0") + ":" + String(d.getSeconds()).padStart(2, "0");
+        lines.push(hh + " " + r.key + " (code " + r.code + ") → " + r.action);
+      }
+      lines.push("");
+      lines.push("キーが届かない＝別のアプリが音楽の操作を持っている／Bluetooth の接続の問題。届いて別の動き＝割り当てを見直す。");
       return result("info", lines.join("\n"));
     }
     if (subcmd === "playback clear") {

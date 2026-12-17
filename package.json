@@ -18,18 +18,21 @@
     "apk:release": "npm run cap:sync && cd android && ./gradlew assembleRelease",
     "apk:bundle": "npm run cap:sync && cd android && ./gradlew bundleRelease",
     "test:bridge": "node tools/test-native-bridge.mjs",
+    "test:mobile-shell-ux": "node tools/test-mobile-shell-ux.mjs",
     "smoke:upstream": "node tools/smoke-upstream.mjs",
     "smoke:mobile": "node tools/smoke-mobile-web.mjs",
     "smoke:playback": "node tools/smoke-media-playback.mjs",
     "smoke:stability": "node tools/smoke-playback-stability.mjs",
+    "smoke:buttons": "node tools/smoke-headset-buttons.mjs",
+    "smoke:mobile-shell-ux": "node tools/smoke-mobile-shell-ux.mjs",
     "smoke:presets": "node tools/smoke-apk-presets.mjs"
   },
   "dependencies": {
-    "@capacitor/android": "8.6.3",
-    "@capacitor/core": "8.6.3"
+    "@capacitor/android": "8.7.1",
+    "@capacitor/core": "8.7.1"
   },
   "devDependencies": {
-    "@capacitor/cli": "8.6.3",
+    "@capacitor/cli": "8.7.1",
     "puppeteer-core": "25.19.0",
     "typescript": "7.0.2"
   }

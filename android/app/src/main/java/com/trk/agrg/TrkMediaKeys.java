@@ -26,5 +26,18 @@ final class TrkMediaKeys {
         // Android cannot also interpret a long press as a second transport action.
         return action == ACTION_DOWN && repeatCount == 0 ? command : CONSUME;
     }
+    /** 2026-12-17: the key name sent to JS (hwkey). JS maps it to an action by the button profile. */
+    static String keyName(int command) {
+        switch (command) {
+            case TOGGLE: return "playpause";
+            case PLAY: return "play";
+            case PAUSE: return "pause";
+            case NEXT: return "next";
+            case PREVIOUS: return "previous";
+            case FAST_FORWARD: return "ff";
+            case REWIND: return "rew";
+            default: return null;
+        }
+    }
     private TrkMediaKeys() { }
 }

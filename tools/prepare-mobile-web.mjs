@@ -178,8 +178,26 @@ if (fs.existsSync(bridgeScript)) {
     ['const showNow = open || core.settings.effectsNow !== false;',
      'const showNow = open || !!(window.TrkApkUiPrefs && window.TrkApkUiPrefs.effectsNow);'],
     ['if (core.video) for (const event of ["play", "pause", "ended"]) core.video.addEventListener(event, syncEffects);',
-     'if (core.video) for (const event of ["play", "pause", "ended"]) core.video.addEventListener(event, syncEffects);\n  addEventListener("trk-apk-ui-prefs", syncEffects);']
+     'if (core.video) for (const event of ["play", "pause", "ended"]) core.video.addEventListener(event, syncEffects);\n  addEventListener("trk-apk-ui-prefs", syncEffects);'],
+    ['nav.hidden = core.phase !== "title" || !select || select.hidden || document.body.classList.contains("study-room-open") || blockingModal;',
+     '/* APK: player open hides selectScreen, but its bottom navigation remains in the dialog. */\n    nav.hidden = core.phase !== "title" || (!open && (!select || select.hidden)) || document.body.classList.contains("study-room-open") || blockingModal;'],
+    ['if (!node.closest("[hidden]") && !node.classList.contains("mediaDialog")) return true;',
+     'if (!node.closest("[hidden]") && !node.classList.contains("mediaDialog") && !(node.classList.contains("mediaOverlay") && isMediaOpen())) return true;']
   ]);
+  patchFile("main.js", [
+    ['headTools.register({ id: "openSettingsBtn", order: 20, labelKey: "openSettings", onActivate: () => core.openSettings() });',
+     'headTools.register({ id: "openSettingsBtn", order: 20, icon: "⚙", labelKey: "openSettings", onActivate: () => core.openSettings() });']
+  ]);
+  const mobileCssPath = path.join(destination, "css", "mobile-shell.css");
+  let mobileCss = fs.readFileSync(mobileCssPath, "utf8");
+  const mobileCardRule = '.trk-mobile #stage[data-phase="title"] .card {\n  width: 100%;';
+  const mobileCardPatched = '.trk-mobile #stage[data-phase="title"] .card {\n  box-sizing: border-box;\n  width: 100%;';
+  if (mobileCss.split(mobileCardRule).length !== 2) throw new Error("Upstream mobile shell card rule changed; review APK width fix");
+  mobileCss = mobileCss.replace(mobileCardRule, mobileCardPatched);
+  const cardRuleEnd = 'calc(100px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));\n}';
+  if (mobileCss.split(cardRuleEnd).length !== 2) throw new Error("Upstream mobile shell card padding changed; review APK width fix");
+  mobileCss = mobileCss.replace(cardRuleEnd, cardRuleEnd + '\n/* APK: keep settings readable on wide phones/tablets while preserving card scrolling. */\n.trk-mobile #settingsScreen .card.wide { width: min(100%, 760px); max-width: 760px; box-sizing: border-box; margin-inline: auto; }');
+  fs.writeFileSync(mobileCssPath, mobileCss);
   /* 2026-12-17: イヤホン操作でゲームモードに入らない（❓謎設定 noAutoGameFromHw） */
   patchFile("media-player-mode.js", [
     ['act("previoustrack", () => mediaActive() ? stepMedia(-1) : sessionSong(-1));',
@@ -187,14 +205,14 @@ if (fs.existsSync(bridgeScript)) {
     ['act("nexttrack", () => mediaActive() ? stepMedia(1) : sessionSong(1));',
      'act("nexttrack", () => mediaActive() ? stepMedia(1) : (window.TrkApkUiPrefs && window.TrkApkUiPrefs.noAutoGameFromHw ? apkSessionSongNoAuto(1) : sessionSong(1)));'],
     ['function installMediaSession() {\n  const ms = navigator.mediaSession; if (!ms) return;',
-     '/* 🎧 trk-apk: イヤホンの次/前の操作でゲームを始めない（❓謎設定 noAutoGameFromHw） */\nasync function apkSessionSongNoAuto(dir) {\n  const pick = dir > 0 ? window.Trk.library.nextSong : window.Trk.library.prevSong;\n  if (typeof pick !== "function" || typeof selectSong !== "function") return;\n  const it = pick(); if (!it) return;\n  if (core.phase !== "title" && typeof toTitle === "function") window.Trk.play.toTitle();\n  await window.Trk.library.selectSong(it);\n  /* autoPlay を見ない: イヤホン操作ではゲームを始めない */\n}\nfunction installMediaSession() {\n  const ms = navigator.mediaSession; if (!ms) return;']
+     '/* 🎧 trk-apk: イヤホンの次/前の操作でゲームを始めない（❓謎設定 noAutoGameFromHw） */\nasync function apkSessionSongNoAuto(dir) {\n  const pick = dir > 0 ? window.Trk.library.nextSong : window.Trk.library.prevSong;\n  if (typeof pick !== "function" || typeof selectSong !== "function") return;\n  const it = pick(); if (!it) return;\n  const wasPlaying = !!(core.video && !core.video.paused && !core.video.ended);\n  if (core.phase !== "title" && typeof toTitle === "function") window.Trk.play.toTitle();\n  await window.Trk.library.selectSong(it);\n  /* autoPlay を見ない: イヤホン操作ではゲームを始めない */\n  /* 2026-12-17：鳴っていたら新しい曲も続けて鳴らす（以前は曲が替わって止まっていた）。ゲームは始めない */\n  if (wasPlaying) { let tries = 0; const go = () => { if (core.phase !== "title" || !core.currentSong || core.currentSong.key !== it.key || !core.video || !core.video.paused) return; if (core.videoReady && typeof window.TrkMediaDispatch === "function") { window.TrkMediaDispatch("play"); return; } if (++tries < 50) setTimeout(go, 100); }; go(); }\n}\nfunction installMediaSession() {\n  const ms = navigator.mediaSession; if (!ms) return;']
   ]);
   /* 2026-12-17: fx-dock の goNext も同じ問題を持つ（タイトル画面で次の曲 → autoPlay でゲーム開始） */
   patchFile("fx-dock.js", [
     ['setAct("nexttrack", () => { goNext(); });',
      'setAct("nexttrack", () => { if (window.TrkApkUiPrefs && window.TrkApkUiPrefs.noAutoGameFromHw) { apkGoNextNoAuto(); } else { goNext(); } });'],
     ['async function goNext() {',
-     '/* 🎧 trk-apk: イヤホンの次の曲でゲームを始めない */\nasync function apkGoNextNoAuto() {\n  if (typeof nextSong !== "function" || typeof selectSong !== "function") return;\n  const nx = nextSong(); if (!nx) return;\n  if (core.phase !== "title") window.Trk.play.toTitle();\n  await selectSong(nx);\n  /* autoPlay を見ない: イヤホン操作ではゲームを始めない */\n}\nasync function goNext() {']
+     '/* 🎧 trk-apk: イヤホンの次の曲でゲームを始めない */\nasync function apkGoNextNoAuto() {\n  if (typeof nextSong !== "function" || typeof selectSong !== "function") return;\n  const nx = nextSong(); if (!nx) return;\n  const wasPlaying = !!(core.video && !core.video.paused && !core.video.ended);\n  if (core.phase !== "title") window.Trk.play.toTitle();\n  await selectSong(nx);\n  /* autoPlay を見ない: イヤホン操作ではゲームを始めない */\n  /* 2026-12-17：鳴っていたら新しい曲も続けて鳴らす（以前は曲が替わって止まっていた）。ゲームは始めない */\n  if (wasPlaying) { let tries = 0; const go = () => { if (core.phase !== "title" || !core.currentSong || core.currentSong.key !== nx.key || !core.video || !core.video.paused) return; if (core.videoReady && typeof window.TrkMediaDispatch === "function") { window.TrkMediaDispatch("play"); return; } if (++tries < 50) setTimeout(go, 100); }; go(); }\n}\nasync function goNext() {']
   ]);
 }
 
