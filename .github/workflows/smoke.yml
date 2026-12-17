@@ -55,7 +55,18 @@ jobs:
           SMOKE_CHROME: /usr/bin/google-chrome
           SMOKE_CHROME_ARGS: '["--no-sandbox", "--disable-dev-shm-usage"]'
       - name: APK debug preset smoke
-        run: npm run smoke:presets
+        shell: bash
+        run: npm run smoke:presets 2>&1 | tee "$RUNNER_TEMP/apk-presets-smoke.log"
         env:
           SMOKE_CHROME: /usr/bin/google-chrome
           SMOKE_CHROME_ARGS: '["--no-sandbox", "--disable-dev-shm-usage"]'
+      - name: Surface preset smoke failure details
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/apk-presets-smoke.log" ]; then
+            tail -n 30 "$RUNNER_TEMP/apk-presets-smoke.log" | while IFS= read -r line; do
+              line=${line//'%'/'%25'}; line=${line//$'\r'/'%0D'}; line=${line//$'\n'/'%0A'}
+              echo "::error title=APK preset smoke::$line"
+            done
+          fi
