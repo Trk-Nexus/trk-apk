@@ -63,8 +63,8 @@ try {
     navigator.mediaSession.playbackState = 'playing';
     /* Upstream may refresh its MediaSession handlers during state updates; install the
        probe after those updates so it cannot be replaced before dispatch. */
-    navigator.mediaSession.setActionHandler('seekto', details => { dispatched = details.seekTime; });
-    window.TrkMediaDispatch('seekto', { seekTime: 42 });
+    navigator.mediaSession.setActionHandler('trk-smoke-probe', details => { dispatched = details.seekTime; });
+    window.TrkMediaDispatch('trk-smoke-probe', { seekTime: 42 });
     await new Promise(resolve => setTimeout(resolve, 100));
     return { native: window.TrkNative.available, scripts, states: window.__mediaStates.slice(sentFrom), permissionDelta: window.__notifyRequests - permissionBefore, permissionTotal: window.__notifyRequests, dispatched, skins: window.TrkBrowse.skins().length };
   });
