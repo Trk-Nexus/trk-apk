@@ -55,7 +55,7 @@ try {
     navigator.mediaSession.playbackState = 'paused';
     const sentFrom = window.__mediaStates.length;
     const permissionBefore = window.__notifyRequests;
-    let dispatched = null;
+    window.__dispatchProbe = null;
     navigator.mediaSession.metadata = new MediaMetadata({ title: 'Smoke track', artist: 'Smoke artist' });
     navigator.mediaSession.setPositionState({ duration: 120, position: 20, playbackRate: 1 });
     navigator.mediaSession.playbackState = 'playing';
@@ -63,11 +63,11 @@ try {
     navigator.mediaSession.playbackState = 'playing';
     /* Upstream may refresh its MediaSession handlers during state updates; install the
        probe after those updates so it cannot be replaced before dispatch. */
-    navigator.mediaSession.setActionHandler('trk-smoke-probe', details => { dispatched = details.seekTime; });
+    navigator.mediaSession.setActionHandler('trk-smoke-probe', details => { window.__dispatchProbe = details.seekTime; });
     const probeHandlerRegistered = window.__trkMediaHandlers?.has('trk-smoke-probe') === true;
     window.TrkMediaDispatch('trk-smoke-probe', { seekTime: 42 });
     await new Promise(resolve => setTimeout(resolve, 100));
-    return { native: window.TrkNative.available, scripts, states: window.__mediaStates.slice(sentFrom), permissionDelta: window.__notifyRequests - permissionBefore, permissionTotal: window.__notifyRequests, dispatched, probeHandlerRegistered, skins: window.TrkBrowse.skins().length };
+    return { native: window.TrkNative.available, scripts, states: window.__mediaStates.slice(sentFrom), permissionDelta: window.__notifyRequests - permissionBefore, permissionTotal: window.__notifyRequests, dispatched: window.__dispatchProbe, probeHandlerRegistered, skins: window.TrkBrowse.skins().length };
   });
   console.log(`SMOKE_PROBE dispatched=${String(result.dispatched)} registered=${result.probeHandlerRegistered} states=${result.states.length}`);
   assert.equal(result.native, true);
