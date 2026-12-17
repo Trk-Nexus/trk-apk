@@ -31,7 +31,10 @@ try {
     window.Capacitor = { Plugins: { TrkFiles: { installFileServer: () => Promise.resolve() }, TrkMedia: { setState: () => Promise.resolve() } } };
   });
   await page.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: 'load' });
-  await page.waitForFunction(() => window.TrkApkPresets && window.Trk?.cli && document.getElementById('trkApkPresetTrk1'));
+  await page.waitForFunction(() => window.TrkApkPresets && window.Trk?.cli && document.getElementById('trkApkPresetTrk1'), { timeout: 10000 }).catch(async error => {
+    console.error('initial preset readiness:', await page.evaluate(() => ({ preset: !!window.TrkApkPresets, trk: !!window.Trk, cli: !!window.Trk?.cli, button: !!document.getElementById('trkApkPresetTrk1'), scripts: [...document.scripts].filter(s => s.src).map(s => s.src).slice(-8) })));
+    throw error;
+  });
   const before = await page.evaluate(async () => {
     window.confirm = () => false;
     window.Trk.core.settings.musicVolume = .35;
@@ -59,7 +62,10 @@ try {
     window.confirm = () => true;
   });
   await Promise.all([page.waitForNavigation({ waitUntil: 'load' }), page.evaluate(() => window.Trk.cli.run('debug trk1'))]);
-  await page.waitForFunction(() => window.Trk?.core && window.TrkFX && window.TrkSpec && window.TrkLibSkins);
+  await page.waitForFunction(() => window.Trk?.core && window.TrkFX && window.TrkSpec && window.TrkLibSkins, { timeout: 10000 }).catch(async error => {
+    console.error('post-reload preset readiness:', await page.evaluate(() => ({ trk: !!window.Trk, core: !!window.Trk?.core, fx: !!window.TrkFX, spec: !!window.TrkSpec, libSkins: !!window.TrkLibSkins, url: location.href })));
+    throw error;
+  });
   const actual = await page.evaluate(() => {
     const s = window.Trk.core.settings;
     const raw = JSON.parse(localStorage.getItem('shadow_taiko_preferences_v2'));
