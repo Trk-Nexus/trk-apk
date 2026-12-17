@@ -55,19 +55,19 @@ try {
     navigator.mediaSession.playbackState = 'paused';
     const sentFrom = window.__mediaStates.length;
     const permissionBefore = window.__notifyRequests;
-    const mediaSessionProbe = { own: Object.getOwnPropertyDescriptor(navigator, 'mediaSession'), proto: Object.getOwnPropertyDescriptor(Object.getPrototypeOf(navigator), 'mediaSession'), setter: navigator.mediaSession.setActionHandler.toString().slice(0, 100) };
     let dispatched = null;
-    navigator.mediaSession.setActionHandler('seekto', details => { dispatched = details.seekTime; });
     navigator.mediaSession.metadata = new MediaMetadata({ title: 'Smoke track', artist: 'Smoke artist' });
     navigator.mediaSession.setPositionState({ duration: 120, position: 20, playbackRate: 1 });
     navigator.mediaSession.playbackState = 'playing';
     navigator.mediaSession.playbackState = 'paused';
     navigator.mediaSession.playbackState = 'playing';
+    /* Upstream may refresh its MediaSession handlers during state updates; install the
+       probe after those updates so it cannot be replaced before dispatch. */
+    navigator.mediaSession.setActionHandler('seekto', details => { dispatched = details.seekTime; });
     window.TrkMediaDispatch('seekto', { seekTime: 42 });
     await new Promise(resolve => setTimeout(resolve, 100));
     return { native: window.TrkNative.available, scripts, states: window.__mediaStates.slice(sentFrom), permissionDelta: window.__notifyRequests - permissionBefore, permissionTotal: window.__notifyRequests, dispatched, mediaSessionProbe, skins: window.TrkBrowse.skins().length };
   });
-  console.log('Staged media probe:', JSON.stringify(result));
   assert.equal(result.native, true);
   assert.ok(result.scripts.indexOf('js/native-bridge.js') >= 0 && result.scripts.indexOf('js/native-bridge.js') < result.scripts.indexOf('js/fx-dock.js'), 'bridge must load before fx-dock');
   assert.ok(result.states.some(s => s.title === 'Smoke track' && s.artist === 'Smoke artist'));
