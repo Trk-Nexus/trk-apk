@@ -62,7 +62,12 @@ try {
     localStorage.setItem('shadow_taiko_preferences_v2', JSON.stringify(raw));
     window.confirm = () => true;
   });
-  await Promise.all([page.waitForNavigation({ waitUntil: 'load' }), page.evaluate(() => window.Trk.cli.run('debug trk1'))]);
+  await Promise.all([page.waitForNavigation({ waitUntil: 'load' }), page.evaluate(() => window.Trk.cli.run('debug trk1').then(r => {
+    /* Upstream first-run maintenance (initLibrary) may call saveUserPrefs() before the reload lands.
+       Do it deterministically here: the preset must survive a save from in-memory settings. */
+    window.Trk.core.saveUserPrefs();
+    return r;
+  }))]);
   await page.waitForFunction(() => window.Trk?.core && window.TrkFX && window.TrkSpec && window.TrkLibSkins, { timeout: 10000 }).catch(async error => {
     console.error('post-reload preset readiness:', await page.evaluate(() => ({ trk: !!window.Trk, core: !!window.Trk?.core, fx: !!window.TrkFX, spec: !!window.TrkSpec, libSkins: !!window.TrkLibSkins, url: location.href })));
     throw error;
@@ -84,14 +89,20 @@ try {
     await window.TrkCliOpen.open(false); /* reload dropped the lazy-loaded CLI module */
     window.confirm = () => false;
     document.getElementById('trkApkPresetTrk1').click();
-    const buttonText = document.getElementById('trkApkPresetTrk1').parentElement.textContent;
+    /* The button now lives in upstream's #emergencyPanel .miniActions row; its result goes to its own status line. */
+    const status = document.getElementById('trkApkPresetTrk1Status');
+    const statusText = status ? status.textContent : '';
+    const statusInPanel = !!(status && status.closest('#emergencyPanel'));
+    const buttons = document.querySelectorAll('#trkApkPresetTrk1').length;
     window.Trk.cli.open();
     document.getElementById('cliInput').value = 'debug trk1';
     document.getElementById('cliForm').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await new Promise(r => setTimeout(r, 100));
-    return { buttonText, log: document.getElementById('cliLog').textContent };
+    return { statusText, statusInPanel, buttons, log: document.getElementById('cliLog').textContent };
   });
-  assert.match(ui.buttonText, /キャンセル/);
+  assert.equal(ui.buttons, 1, 'exactly one debug trk1 button');
+  assert.equal(ui.statusInPanel, true, 'preset status line sits in the emergency panel');
+  assert.match(ui.statusText, /キャンセル/);
   assert.match(ui.log, /キャンセル/);
   // Compare all cleaned amp parameters with the actual upstream standard stack button.
   const compare = await page.evaluate(() => {
