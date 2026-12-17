@@ -2015,3 +2015,19 @@
     }
   };
 })();
+
+// Error tracking for bugcheck command
+(() => {
+  if (!window.__trkRecentErrors) {
+    window.__trkRecentErrors = [];
+    const originalError = console.error;
+    console.error = function(...args) {
+      const msg = args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ');
+      window.__trkRecentErrors.push(`[${new Date().toISOString()}] ${msg}`);
+      if (window.__trkRecentErrors.length > 20) {
+        window.__trkRecentErrors.shift();
+      }
+      originalError.apply(console, args);
+    };
+  }
+})();

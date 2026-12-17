@@ -1444,5 +1444,19 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
   assert(uxSrc.includes("holdSeekOutside"), "apk-ux.js に holdSeekOutside の UI がある");
 }
 
+/* ============ 2026-12-17: bugcheck コマンド ============ */
+{
+  const presetsSrc = readFileSync(join(root, "apk", "js", "apk-presets.js"), "utf8");
+  assert(presetsSrc.includes("function bugcheck"), "apk-presets.js に bugcheck 関数がある");
+  assert(presetsSrc.includes("bugcheck uri"), "bugcheck uri コマンドがある");
+  assert(presetsSrc.includes("bugcheck transcode"), "bugcheck transcode コマンドがある");
+  assert(presetsSrc.includes("bugcheck cache"), "bugcheck cache コマンドがある");
+  assert(presetsSrc.includes("bugcheck permissions"), "bugcheck permissions コマンドがある");
+  assert(presetsSrc.includes("bugcheck logs"), "bugcheck logs コマンドがある");
+
+  const bridgeSrc = readFileSync(join(root, "apk", "js", "native-bridge.js"), "utf8");
+  assert(bridgeSrc.includes("__trkRecentErrors"), "native-bridge.js にエラー追跡がある");
+}
+
 console.log(failed ? `\n${failed} test(s) FAILED` : "\nall tests passed");
 process.exit(failed ? 1 : 0);
