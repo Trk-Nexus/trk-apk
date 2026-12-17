@@ -66,7 +66,7 @@ try {
     navigator.mediaSession.setActionHandler('seekto', details => { dispatched = details.seekTime; });
     window.TrkMediaDispatch('seekto', { seekTime: 42 });
     await new Promise(resolve => setTimeout(resolve, 100));
-    return { native: window.TrkNative.available, scripts, states: window.__mediaStates.slice(sentFrom), permissionDelta: window.__notifyRequests - permissionBefore, permissionTotal: window.__notifyRequests, dispatched, mediaSessionProbe, skins: window.TrkBrowse.skins().length };
+    return { native: window.TrkNative.available, scripts, states: window.__mediaStates.slice(sentFrom), permissionDelta: window.__notifyRequests - permissionBefore, permissionTotal: window.__notifyRequests, dispatched, skins: window.TrkBrowse.skins().length };
   });
   assert.equal(result.native, true);
   assert.ok(result.scripts.indexOf('js/native-bridge.js') >= 0 && result.scripts.indexOf('js/native-bridge.js') < result.scripts.indexOf('js/fx-dock.js'), 'bridge must load before fx-dock');
