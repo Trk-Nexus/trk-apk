@@ -126,6 +126,7 @@ final class TrkPcmTranscoder {
     }
 
     private void run(String uri, String mime) {
+        Logger.info("TrkPcm: starting transcode uri=" + uri + " mime=" + mime);
         try {
             sink = new CaptureSink(partFile);
             DefaultRenderersFactory rf = new DefaultRenderersFactory(ctx) {
@@ -143,6 +144,7 @@ final class TrkPcmTranscoder {
             player.addListener(new Player.Listener() {
                 @Override
                 public void onPlaybackStateChanged(int state) {
+                    Logger.info("TrkPcm: playback state=" + state + " duration=" + player.getDuration());
                     if (state == Player.STATE_READY && durationMs == C.TIME_UNSET) {
                         durationMs = player.getDuration();
                         if (durationMs != C.TIME_UNSET && durationMs > MAX_DURATION_MS) {
@@ -157,6 +159,7 @@ final class TrkPcmTranscoder {
 
                 @Override
                 public void onPlayerError(PlaybackException error) {
+                    Logger.error("TrkPcm: player error code=" + error.getErrorCodeName() + " msg=" + error.getMessage());
                     fail("decode", error.getErrorCodeName() + ": " + error.getMessage());
                 }
             });
@@ -164,9 +167,12 @@ final class TrkPcmTranscoder {
             if (mime != null && !mime.isEmpty() && !"application/octet-stream".equals(mime)) mb.setMimeType(mime);
             player.setMediaItem(mb.build());
             player.setVolume(1f);
+            Logger.info("TrkPcm: calling prepare()");
             player.prepare();
+            Logger.info("TrkPcm: calling play()");
             player.play();
         } catch (Throwable t) {
+            Logger.error("TrkPcm: init error: " + t.getClass().getName() + ": " + t.getMessage());
             fail("init", String.valueOf(t));
         }
     }

@@ -1625,18 +1625,27 @@
   let transcodeListenerOn = false;
   function startConvert(v, src, uri, token, playerMode) {
     const p = trkPlayerPlugin();
-    if (!p || typeof p.transcode !== "function") { fire(v, "error"); return; }
+    if (!p || typeof p.transcode !== "function") {
+      console.error("[trk-media] transcode not available, firing error");
+      fire(v, "error");
+      return;
+    }
     if (!transcodeListenerOn && typeof p.addListener === "function") {
       transcodeListenerOn = true;
       try {
-        Promise.resolve(p.addListener("transcode", ev => { if (fb.converting && ev) showConvert(ev.percent); }))
-          .catch(() => { transcodeListenerOn = false; });
+        Promise.resolve(p.addListener("transcode", ev => {
+          console.info("[trk-media] transcode progress", ev && ev.percent, "uri=", ev && ev.uri);
+          if (fb.converting && ev) showConvert(ev.percent);
+        }))
+          .catch(e => { console.error("[trk-media] addListener failed", e); transcodeListenerOn = false; });
       } catch (_) { transcodeListenerOn = false; }
     }
     fb.converting = true;
     setWaitPlay();          /* 変換中の play() は完了まで“曲の失敗”にしない（上流 Patch C の自動スキップ対策） */
     showConvert(0);
+    console.info("[trk-media] calling transcode uri=", uri, "mime=", srcMimeOf(src));
     Promise.resolve(p.transcode({ uri, mime: srcMimeOf(src) })).then(res => {
+      console.info("[trk-media] transcode done", res && res.uri, "cached=", res && res.cached);
       if (token !== fb.token || fb.src !== src) return;   /* 変換中に別の曲へ移った */
       fb.converting = false;
       hideConvert();
@@ -1648,6 +1657,7 @@
       clearFalseWarning(token);
       clearWaitPlay();
     }).catch(err => {
+      console.error("[trk-media] transcode failed", err && err.code, err && err.message);
       if (token !== fb.token || fb.src !== src) return;
       fb.converting = false;
       hideConvert();
