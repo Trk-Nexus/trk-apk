@@ -13,6 +13,10 @@ public class TrkMediaButtonReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         if (intent == null) return;
+        if (Intent.ACTION_MEDIA_BUTTON.equals(intent.getAction())) {
+            TrkMediaService.handleMediaButtonIntent(intent);
+            return;
+        }
         TrkMediaService.handleButton(intent.getIntExtra(EXTRA_BTN, -1));
     }
 }

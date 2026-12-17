@@ -7,12 +7,19 @@ public final class TrkMediaKeysTest {
         if (expected != actual) throw new AssertionError(message + ": " + actual);
     }
     public static void main(String[] args) {
-        for (int key : new int[]{79, 85}) { // HEADSETHOOK / MEDIA_PLAY_PAUSE
-            check(TrkMediaKeys.TOGGLE, TrkMediaKeys.classify(key, 0, 0), "first key down");
-            check(TrkMediaKeys.CONSUME, TrkMediaKeys.classify(key, 0, 1), "repeat down");
-            check(TrkMediaKeys.CONSUME, TrkMediaKeys.classify(key, 1, 0), "key up");
+        int[][] commands = {
+            {79, TrkMediaKeys.TOGGLE}, {85, TrkMediaKeys.TOGGLE},
+            {126, TrkMediaKeys.PLAY}, {127, TrkMediaKeys.PAUSE},
+            {87, TrkMediaKeys.NEXT}, {88, TrkMediaKeys.PREVIOUS},
+            {90, TrkMediaKeys.FAST_FORWARD}, {89, TrkMediaKeys.REWIND}
+        };
+        for (int[] item : commands) {
+            int key = item[0], command = item[1];
+            check(command, TrkMediaKeys.classify(key, 0, 0), "first key down " + key);
+            check(TrkMediaKeys.CONSUME, TrkMediaKeys.classify(key, 0, 1), "repeat down " + key);
+            check(TrkMediaKeys.CONSUME, TrkMediaKeys.classify(key, 1, 0), "key up " + key);
         }
-        for (int key : new int[]{126, 127, 87, 88, 86, 25}) {
+        for (int key : new int[]{86, 25, 24, 4}) {
             check(TrkMediaKeys.PASS, TrkMediaKeys.classify(key, 0, 0), "other key delegated");
         }
         System.out.println("TrkMediaKeys tests passed");
