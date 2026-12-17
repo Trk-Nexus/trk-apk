@@ -189,6 +189,51 @@ public class TrkMediaService extends Service {
         if (p != null) p.dispatchMediaAction(action, dataJson);
     }
 
+    /** Handle explicit Android transport key codes from either MediaSession or its receiver fallback. */
+    static boolean handleMediaKey(int keyCode, int action, int repeatCount) {
+        int command = TrkMediaKeys.classify(keyCode, action, repeatCount);
+        switch (command) {
+            case TrkMediaKeys.TOGGLE:
+                cancelFocusResumeIfRunning();
+                dispatchJs("toggle", "{}");
+                return true;
+            case TrkMediaKeys.PLAY:
+                cancelFocusResumeIfRunning();
+                dispatchJs("play", "{}");
+                return true;
+            case TrkMediaKeys.PAUSE:
+                userPause();
+                return true;
+            case TrkMediaKeys.NEXT:
+                dispatchJs("nexttrack", "{}");
+                return true;
+            case TrkMediaKeys.PREVIOUS:
+                dispatchJs("previoustrack", "{}");
+                return true;
+            case TrkMediaKeys.FAST_FORWARD:
+                dispatchJs("seekforward", "{\"seekOffset\":10}");
+                return true;
+            case TrkMediaKeys.REWIND:
+                dispatchJs("seekbackward", "{\"seekOffset\":10}");
+                return true;
+            case TrkMediaKeys.CONSUME:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static void cancelFocusResumeIfRunning() {
+        TrkMediaService inst = sInstance;
+        if (inst != null) inst.cancelFocusResume();
+    }
+
+    static boolean handleMediaButtonIntent(Intent intent) {
+        if (intent == null || !Intent.ACTION_MEDIA_BUTTON.equals(intent.getAction())) return false;
+        android.view.KeyEvent event = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+        return event != null && handleMediaKey(event.getKeyCode(), event.getAction(), event.getRepeatCount());
+    }
+
     /* ---------------- サービス本体 ---------------- */
 
     @Override
@@ -214,6 +259,17 @@ public class TrkMediaService extends Service {
         }
         createChannel();
         session = new MediaSession(this, "trk-playback");
+        /* Bluetooth headsets (including AVRCP devices) need an explicitly opted-in
+           MediaSession; active alone is not enough on every Android/WebView build. */
+        try {
+            session.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
+            Intent mediaButton = new Intent(Intent.ACTION_MEDIA_BUTTON, null, this, TrkMediaButtonReceiver.class);
+            PendingIntent receiver = PendingIntent.getBroadcast(this, 7001, mediaButton,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            session.setMediaButtonReceiver(receiver);
+        } catch (Throwable t) {
+            Logger.warn("TrkMedia: media button registration failed: " + t);
+        }
         session.setCallback(new MediaSession.Callback() {
             /* 2026-11-30：実機の切り分け用。どのボタンがどの経路で届いたかを1行残す
                （adb logcat -s Capacitor で "TrkMedia: button" を探す）。処理は既定のまま。 */
@@ -227,14 +283,7 @@ public class TrkMediaService extends Service {
                             + " repeat=" + ke.getRepeatCount() + " state=" + SNAP.playback);
                     }
                     if (ke != null && Intent.ACTION_MEDIA_BUTTON.equals(mediaButtonIntent.getAction())) {
-                        int decision = TrkMediaKeys.classify(ke.getKeyCode(), ke.getAction(), ke.getRepeatCount());
-                        if (decision == TrkMediaKeys.TOGGLE) {
-                            // Decide using the live element in JS, not an asynchronously updated SNAP.
-                            cancelFocusResume();
-                            dispatchJs("toggle", "{}");
-                            return true;
-                        }
-                        if (decision == TrkMediaKeys.CONSUME) return true;
+                        if (handleMediaKey(ke.getKeyCode(), ke.getAction(), ke.getRepeatCount())) return true;
                     }
                 } catch (Throwable t) {
                     Logger.warn("TrkMedia: media button failed: " + t);
