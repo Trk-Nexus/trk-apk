@@ -31,11 +31,12 @@ try {
     window.Capacitor = { Plugins: { TrkFiles: { installFileServer: () => Promise.resolve() }, TrkMedia: { setState: () => Promise.resolve() } } };
   });
   await page.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: 'load' });
-  await page.waitForFunction(() => window.TrkApkPresets && window.Trk?.cli && document.getElementById('trkApkPresetTrk1'), { timeout: 10000 }).catch(async error => {
+  await page.waitForFunction(() => window.TrkApkPresets && window.TrkCliOpen && document.getElementById('trkApkPresetTrk1'), { timeout: 10000 }).catch(async error => {
     console.error('initial preset readiness:', await page.evaluate(() => ({ preset: !!window.TrkApkPresets, trk: !!window.Trk, cli: !!window.Trk?.cli, button: !!document.getElementById('trkApkPresetTrk1'), scripts: [...document.scripts].filter(s => s.src).map(s => s.src).slice(-8) })));
     throw error;
   });
   const before = await page.evaluate(async () => {
+    await window.TrkCliOpen.open(false); /* trk359 lazy-loads the CLI on demand */
     window.confirm = () => false;
     window.Trk.core.settings.musicVolume = .35;
     window.Trk.core.settings.specOn = true;
@@ -80,6 +81,7 @@ try {
   });
   // Exercise the visible button and the actual terminal submit path, not only cli.run.
   const ui = await page.evaluate(async () => {
+    await window.TrkCliOpen.open(false); /* reload dropped the lazy-loaded CLI module */
     window.confirm = () => false;
     document.getElementById('trkApkPresetTrk1').click();
     const buttonText = document.getElementById('trkApkPresetTrk1').parentElement.textContent;
