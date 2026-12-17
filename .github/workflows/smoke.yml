@@ -59,6 +59,11 @@ jobs:
         env:
           SMOKE_CHROME: /usr/bin/google-chrome
           SMOKE_CHROME_ARGS: '["--no-sandbox", "--disable-dev-shm-usage"]'
+      - name: Headset buttons smoke (OpenRun Pro 2 profile, next/previous, custom map)
+        run: npm run smoke:buttons
+        env:
+          SMOKE_CHROME: /usr/bin/google-chrome
+          SMOKE_CHROME_ARGS: '["--no-sandbox", "--disable-dev-shm-usage"]'
       - name: APK debug preset smoke
         shell: bash
         run: npm run smoke:presets 2>&1 | tee "$RUNNER_TEMP/apk-presets-smoke.log"

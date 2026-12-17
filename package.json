@@ -22,6 +22,7 @@
     "smoke:mobile": "node tools/smoke-mobile-web.mjs",
     "smoke:playback": "node tools/smoke-media-playback.mjs",
     "smoke:stability": "node tools/smoke-playback-stability.mjs",
+    "smoke:buttons": "node tools/smoke-headset-buttons.mjs",
     "smoke:presets": "node tools/smoke-apk-presets.mjs"
   },
   "dependencies": {
