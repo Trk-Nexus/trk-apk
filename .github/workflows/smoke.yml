@@ -54,6 +54,11 @@ jobs:
         env:
           SMOKE_CHROME: /usr/bin/google-chrome
           SMOKE_CHROME_ARGS: '["--no-sandbox", "--disable-dev-shm-usage"]'
+      - name: Playback stability smoke (player speed across pause/resume, stable-audio opt-in)
+        run: npm run smoke:stability
+        env:
+          SMOKE_CHROME: /usr/bin/google-chrome
+          SMOKE_CHROME_ARGS: '["--no-sandbox", "--disable-dev-shm-usage"]'
       - name: APK debug preset smoke
         shell: bash
         run: npm run smoke:presets 2>&1 | tee "$RUNNER_TEMP/apk-presets-smoke.log"
