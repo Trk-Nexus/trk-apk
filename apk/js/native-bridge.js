@@ -41,8 +41,8 @@
   } catch (_) {}
 
   /* APK-only interaction preferences. Available before the upstream UI scripts. */
-  const uiPrefKeys = { holdSeek: "trk_apk_media_hold_seek", effectsNow: "trk_apk_effects_now", compactEffects: "trk_apk_compact_effects" };
-  const uiPrefs = { holdSeek: false, effectsNow: true, compactEffects: false };
+  const uiPrefKeys = { holdSeek: "trk_apk_media_hold_seek", effectsNow: "trk_apk_effects_now", compactEffects: "trk_apk_compact_effects", noAutoGameFromHw: "trk_apk_no_auto_game_from_hw", holdSeekOutside: "trk_apk_hold_seek_outside" };
+  const uiPrefs = { holdSeek: false, effectsNow: true, compactEffects: false, noAutoGameFromHw: true, holdSeekOutside: false };
   for (const key of Object.keys(uiPrefs)) {
     try {
       const value = localStorage.getItem(uiPrefKeys[key]);
@@ -53,6 +53,8 @@
     get holdSeek() { return uiPrefs.holdSeek; },
     get effectsNow() { return uiPrefs.effectsNow; },
     get compactEffects() { return uiPrefs.compactEffects; },
+    get noAutoGameFromHw() { return uiPrefs.noAutoGameFromHw; },
+    get holdSeekOutside() { return uiPrefs.holdSeekOutside; },
     set(key, value) {
       if (!Object.prototype.hasOwnProperty.call(uiPrefs, key)) return;
       uiPrefs[key] = !!value;

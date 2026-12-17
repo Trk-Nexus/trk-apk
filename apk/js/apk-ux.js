@@ -269,7 +269,9 @@
       const interactionRows = [];
       for (const [name, id, text] of [
         ["holdSeek", "trkApkHoldSeek", " プレイヤーの全画面で長押しによる巻き戻し・早送りを使う（既定OFF）"],
-        ["effectsNow", "trkApkEffectsNow", " 通常のエフェクトタブに曲名と再生／一時停止ボタンを表示（既定ON）"]
+        ["holdSeekOutside", "trkApkHoldSeekOutside", " プレイヤー以外でも全画面の長押しシークを使う（既定OFF）"],
+        ["effectsNow", "trkApkEffectsNow", " 通常のエフェクトタブに曲名と再生／一時停止ボタンを表示（既定ON）"],
+        ["noAutoGameFromHw", "trkApkNoAutoGameFromHw", " イヤホン操作でゲームを自動開始しない（既定ON）"]
       ]) {
         const row = el("div", "trkApkRow"), label = el("label", ""), input = el("input", "");
         input.type = "checkbox"; input.id = id;

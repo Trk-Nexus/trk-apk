@@ -1398,5 +1398,51 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
   assert(stageJs.includes("apk-skin.js"), "staging が apk-skin.js を読み込ませる");
 }
 
+/* ============ 2026-12-17: イヤホン操作のゲーム開始防止・長押しシークの外制限 ============ */
+{
+  /* TrkApkUiPrefs に新しいキーがある */
+  const P = globalThis.TrkApkUiPrefs;
+  assert(P && typeof P.noAutoGameFromHw === "boolean", "noAutoGameFromHw が TrkApkUiPrefs にある");
+  assert(P && typeof P.holdSeekOutside === "boolean", "holdSeekOutside が TrkApkUiPrefs にある");
+  assert(P.noAutoGameFromHw === true, "noAutoGameFromHw の既定は true（ゲームを始めない）");
+  assert(P.holdSeekOutside === false, "holdSeekOutside の既定は false（プレイヤー外では長押しシークを使わない）");
+
+  /* 設定の保存・読み込み */
+  P.set("noAutoGameFromHw", false);
+  assert(localStorage.getItem("trk_apk_no_auto_game_from_hw") === "0", "noAutoGameFromHw を OFF で保存");
+  P.set("noAutoGameFromHw", true);
+  assert(localStorage.getItem("trk_apk_no_auto_game_from_hw") === "1", "noAutoGameFromHw を ON で保存");
+  P.set("holdSeekOutside", true);
+  assert(localStorage.getItem("trk_apk_hold_seek_outside") === "1", "holdSeekOutside を ON で保存");
+  P.set("holdSeekOutside", false);
+  assert(localStorage.getItem("trk_apk_hold_seek_outside") === "0", "holdSeekOutside を OFF で保存");
+
+  /* ステージング後のファイルに新しい関数がある */
+  const playerStaged = readFileSync(join(root, "mobile-web", "js", "media-player-mode.js"), "utf8");
+  assert(playerStaged.includes("apkSessionSongNoAuto"), "media-player-mode.js に apkSessionSongNoAuto がある");
+  assert(playerStaged.includes("noAutoGameFromHw"), "media-player-mode.js が noAutoGameFromHw を参照");
+  assert(playerStaged.includes("apkSessionSongNoAuto(-1)"), "previoustrack が apkSessionSongNoAuto を使う");
+  assert(playerStaged.includes("apkSessionSongNoAuto(1)"), "nexttrack が apkSessionSongNoAuto を使う");
+  /* autoPlay を呼ばないことを確認（コメントは除く） */
+  const noAutoBody = playerStaged.match(/async function apkSessionSongNoAuto\(dir\)[\s\S]*?\n\}/);
+  assert(noAutoBody && !noAutoBody[0].includes("startGame"), "apkSessionSongNoAuto は startGame を呼ばない");
+  assert(noAutoBody && !noAutoBody[0].includes("core.settings.autoPlay"), "apkSessionSongNoAuto は autoPlay 設定を参照しない");
+
+  const dockStaged = readFileSync(join(root, "mobile-web", "js", "fx-dock.js"), "utf8");
+  assert(dockStaged.includes("apkGoNextNoAuto"), "fx-dock.js に apkGoNextNoAuto がある");
+  assert(dockStaged.includes("noAutoGameFromHw"), "fx-dock.js が noAutoGameFromHw を参照");
+
+  const videoMaxStaged = readFileSync(join(root, "mobile-web", "js", "video-max.js"), "utf8");
+  assert(videoMaxStaged.includes("holdSeekOutside"), "video-max.js が holdSeekOutside を参照");
+  /* apkHoldAllowed がプレイヤー外で holdSeekOutside を見ること */
+  const holdAllowedMatch = videoMaxStaged.match(/const apkHoldAllowed[\s\S]*?return holdOutsidePref;\s*\n\s*\}/);
+  assert(holdAllowedMatch, "apkHoldAllowed が holdOutsidePref を返す分岐を持つ");
+
+  /* apk-ux.js に新しい設定の UI がある */
+  const uxSrc = readFileSync(join(root, "apk", "js", "apk-ux.js"), "utf8");
+  assert(uxSrc.includes("noAutoGameFromHw"), "apk-ux.js に noAutoGameFromHw の UI がある");
+  assert(uxSrc.includes("holdSeekOutside"), "apk-ux.js に holdSeekOutside の UI がある");
+}
+
 console.log(failed ? `\n${failed} test(s) FAILED` : "\nall tests passed");
 process.exit(failed ? 1 : 0);
