@@ -27,17 +27,46 @@ jobs:
           SMOKE_CHROME: /usr/bin/google-chrome
           SMOKE_CHROME_ARGS: '["--no-sandbox", "--disable-dev-shm-usage"]'
       - name: Staged APK overlay browser smoke
-        run: npm run smoke:mobile
+        shell: bash
+        run: npm run smoke:mobile 2>&1 | tee "$RUNNER_TEMP/staged-mobile-smoke.log"
         env:
           SMOKE_CHROME: /usr/bin/google-chrome
           SMOKE_CHROME_ARGS: '["--no-sandbox", "--disable-dev-shm-usage"]'
+      - name: Surface staged smoke failure details
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/staged-mobile-smoke.log" ]; then
+            tail -n 30 "$RUNNER_TEMP/staged-mobile-smoke.log" | while IFS= read -r line; do
+              line=${line//'%'/'%25'}; line=${line//$'\r'/'%0D'}; line=${line//$'\n'/'%0A'}
+              echo "::error title=staged mobile smoke::$line"
+            done
+          fi
+      - name: Preserve staged smoke diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: staged-mobile-smoke-log
+          path: ${{ runner.temp }}/staged-mobile-smoke.log
+          if-no-files-found: ignore
       - name: Real playback smoke (button pause/resume, background keep, position guard)
         run: npm run smoke:playback
         env:
           SMOKE_CHROME: /usr/bin/google-chrome
           SMOKE_CHROME_ARGS: '["--no-sandbox", "--disable-dev-shm-usage"]'
       - name: APK debug preset smoke
-        run: npm run smoke:presets
+        shell: bash
+        run: npm run smoke:presets 2>&1 | tee "$RUNNER_TEMP/apk-presets-smoke.log"
         env:
           SMOKE_CHROME: /usr/bin/google-chrome
           SMOKE_CHROME_ARGS: '["--no-sandbox", "--disable-dev-shm-usage"]'
+      - name: Surface preset smoke failure details
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/apk-presets-smoke.log" ]; then
+            tail -n 30 "$RUNNER_TEMP/apk-presets-smoke.log" | while IFS= read -r line; do
+              line=${line//'%'/'%25'}; line=${line//$'\r'/'%0D'}; line=${line//$'\n'/'%0A'}
+              echo "::error title=APK preset smoke::$line"
+            done
+          fi

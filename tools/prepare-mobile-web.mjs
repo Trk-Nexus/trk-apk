@@ -24,6 +24,20 @@ if (!fs.existsSync(upstreamScript)) {
 /* 上流のステージング（出力は trk/mobile-web/。上流の .gitignore で管理外） */
 execFileSync(process.execPath, [upstreamScript], { stdio: "inherit" });
 
+/* APK が参照する re-modern 登録簿。上流 data/ を staging で明示的に梱包し、
+   ファイル欠落を許さない。上流側で data staging が導入されたら通常コピーに統合する。 */
+{
+  const dataSource = path.join(sub, "data");
+  const dataDestination = path.join(sub, "mobile-web", "data");
+  const registry = path.join(dataSource, "re-modern-registry.json");
+  if (!fs.existsSync(registry)) throw new Error("Upstream data/re-modern-registry.json is missing");
+  fs.mkdirSync(dataDestination, { recursive: true });
+  for (const name of ["re-modern-registry.json", "re-modern-registry.meta.json"]) {
+    const from = path.join(dataSource, name);
+    if (fs.existsSync(from)) fs.copyFileSync(from, path.join(dataDestination, name));
+  }
+}
+
 /* ルートの mobile-web/ へミラー（capacitor.config.ts の webDir） */
 const source = path.join(sub, "mobile-web");
 const destination = path.join(root, "mobile-web");

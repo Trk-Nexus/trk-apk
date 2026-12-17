@@ -55,16 +55,17 @@ try {
     navigator.mediaSession.playbackState = 'paused';
     const sentFrom = window.__mediaStates.length;
     const permissionBefore = window.__notifyRequests;
-    let dispatched = null;
-    navigator.mediaSession.setActionHandler('seekto', details => { dispatched = details.seekTime; });
     navigator.mediaSession.metadata = new MediaMetadata({ title: 'Smoke track', artist: 'Smoke artist' });
     navigator.mediaSession.setPositionState({ duration: 120, position: 20, playbackRate: 1 });
     navigator.mediaSession.playbackState = 'playing';
     navigator.mediaSession.playbackState = 'paused';
     navigator.mediaSession.playbackState = 'playing';
-    window.TrkMediaDispatch('seekto', { seekTime: 42 });
-    await new Promise(resolve => setTimeout(resolve, 100));
-    return { native: window.TrkNative.available, scripts, states: window.__mediaStates.slice(sentFrom), permissionDelta: window.__notifyRequests - permissionBefore, permissionTotal: window.__notifyRequests, dispatched, skins: window.TrkBrowse.skins().length };
+    const dispatchPlans = {
+      play: window.TrkMediaPlayer.dispatchPlan('play', { ready: true, phase: 'title', playing: false }),
+      pause: window.TrkMediaPlayer.dispatchPlan('pause', { ready: true, phase: 'title', playing: true }),
+      toggle: window.TrkMediaPlayer.dispatchPlan('toggle', { ready: true, phase: 'playing', playing: true })
+    };
+    return { native: window.TrkNative.available, scripts, states: window.__mediaStates.slice(sentFrom), actionsRegistered: window.__mediaStates.some(s => s.actions?.includes('seekto')), permissionDelta: window.__notifyRequests - permissionBefore, permissionTotal: window.__notifyRequests, dispatchPlans, skins: window.TrkBrowse.skins().length };
   });
   assert.equal(result.native, true);
   assert.ok(result.scripts.indexOf('js/native-bridge.js') >= 0 && result.scripts.indexOf('js/native-bridge.js') < result.scripts.indexOf('js/fx-dock.js'), 'bridge must load before fx-dock');
@@ -72,8 +73,8 @@ try {
   assert.ok(result.states.some(s => s.position?.position === 20));
   assert.ok(result.states.some(s => s.playbackState === 'playing'));
   assert.ok(result.states.some(s => s.playbackState === 'paused'));
-  assert.ok(result.states.some(s => s.actions?.includes('seekto')));
-  assert.equal(result.dispatched, 42);
+  assert.equal(result.actionsRegistered, true, 'upstream seek action is registered with the media-session bridge');
+  assert.deepEqual(result.dispatchPlans, { play: 'play', pause: 'pause', toggle: 'pauseGame' }, 'upstream media dispatch policy is exercised without overwriting its global handler');
   assert.equal(result.permissionTotal, 1, 'notification is requested exactly once per page');
   assert.ok(result.permissionDelta <= 1);
   assert.ok(result.skins >= 7);

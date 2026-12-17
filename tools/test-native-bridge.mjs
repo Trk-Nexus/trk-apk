@@ -13,7 +13,7 @@
  *
  * 実行：node tools/test-native-bridge.mjs （CI の build前に走る）
  */
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -1492,6 +1492,18 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
   }
   /* 上流の同じ意味の欄（trk330）は staged copy から外れていること（欄が 2 つ並ばない） */
   const stagedIndex = readFileSync(join(root, "mobile-web", "index.html"), "utf8");
+  assert(stagedIndex.includes('<select id="libSort"'), "上流のライブラリ並べ替え欄が staged HTML にある");
+  assert(stagedIndex.includes('data-i18n="sortAdded"') && stagedIndex.includes('data-i18n="sortDuration"'), "追加日・長さ順の選択肢が staged HTML にある");
+  assert((stagedIndex.match(/id="libSortOrderBtn"/g) || []).length === 1, "昇順・降順ボタンは 1 つだけ");
+  const fontsSummary = '<summary data-i18n="secFontsLogos"></summary>';
+  assert(stagedIndex.split(fontsSummary).length === 2, "書体と題字パネルは 1 つだけ");
+  const fontsAt = stagedIndex.indexOf(fontsSummary);
+  const fontsPanelStart = fontsAt < 0 ? -1 : stagedIndex.lastIndexOf("<details", fontsAt);
+  const fontsPanelEnd = fontsAt < 0 ? -1 : stagedIndex.indexOf("</details>", fontsAt);
+  assert(fontsPanelStart >= 0 && fontsPanelEnd > fontsAt && stagedIndex.slice(fontsPanelStart, fontsPanelEnd).includes('id="typoPairing"'), "書体コントロールは書体と題字パネル内にある");
+  const stagedRegistry = join(root, "mobile-web", "data", "re-modern-registry.json");
+  assert(existsSync(stagedRegistry), "re-modern 登録簿が mobile staging にある");
+  JSON.parse(readFileSync(stagedRegistry, "utf8"));
   for (const id of ["effectsNow", "videoMaxHoldSeek", "playerExitEffects"]) {
     assert(!stagedIndex.includes(`id="${id}"`), `上流の ${id} 欄は APK では出さない`);
   }

@@ -46,6 +46,10 @@
       if (!saved || typeof saved !== "object" || Array.isArray(saved)) throw new Error("保存済み設定を読み取れません。");
       // One atomic localStorage write; retain unrelated and unknown settings.
       const next = Object.assign({}, saved, core.settings, p, { fxRack: TRK_AMP.map(x => ({ ...x })) });
+      /* メモリ上の設定も同じ値にそろえる。起動直後は上流の initLibrary（pruneFolderRefsOnce・
+         trkOstLegacyCleanOnce など）が非同期に saveUserPrefs を呼び、保存値と「メモリ上の古い設定」を
+         混ぜて書き戻すため、ここで書いた値が再読み込みの前に消えることがあった（2026-12-17、CI の preset smoke で判明）。 */
+      Object.assign(core.settings, p, { fxRack: TRK_AMP.map(x => ({ ...x })) });
       localStorage.setItem(PREFS_KEY, JSON.stringify(next));
       window.location.reload();
       return result("info", "debug trk1 を保存しました。再読み込みします。");
