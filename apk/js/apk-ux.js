@@ -385,9 +385,7 @@
       compact.checked = window.TrkApkUiPrefs.compactEffects;
       compact.addEventListener("change", () => window.TrkApkUiPrefs.set("compactEffects", compact.checked));
     }
-    /* 2026-12-17: UX機能を注入 */
-    if (typeof injectLibrarySortExtensions === "function") injectLibrarySortExtensions();
-    if (typeof injectSettingsReorganization === "function") injectSettingsReorganization();
+    /* 2026-12-17: 緊急復旧パネルに debug trk1（並べ替え・設定の再編は上流 trk368 が持つ） */
     if (typeof injectEmergencyPresetButton === "function") injectEmergencyPresetButton();
     
     injectSettings();
@@ -401,8 +399,6 @@
       injectSettings();
       injectLibraryButton();
       hookUpstream();
-      if (typeof injectLibrarySortExtensions === "function") injectLibrarySortExtensions();
-      if (typeof injectSettingsReorganization === "function") injectSettingsReorganization();
       if (typeof injectEmergencyPresetButton === "function") injectEmergencyPresetButton();
       if (tries > 20) clearInterval(timer);
     }, 500);
@@ -443,124 +439,8 @@
 
 /* ================= UX Features Implementation ================= */
 
-/* 4. ライブラリのソート拡張（2026-12-17） */
-const LIB_SORT_KEY = "trk_apk_lib_sort_order";
-
-function injectLibrarySortExtensions() {
-  const libSort = typeof document.getElementById === "function" ? document.getElementById("libSort") : null;
-  if (!libSort || libSort.dataset.apkSortInjected) return;
-  
-  // 4つの新しいソートオプションを追加
-  const newOptions = [
-    { value: "added", text: "追加した順" },
-    { value: "artist", text: "アーティスト順" },
-    { value: "album", text: "アルバム順" },
-    { value: "duration", text: "長さ順" }
-  ];
-  
-  newOptions.forEach(opt => {
-    const option = document.createElement("option");
-    option.value = opt.value;
-    option.textContent = opt.text;
-    libSort.appendChild(option);
-  });
-  
-  // 昇順/降順ボタンを追加
-  const libHeader = libSort.closest(".libHeader") || libSort.parentElement;
-  if (libHeader && !document.getElementById("libSortOrderBtn")) {
-    const orderBtn = document.createElement("button");
-    orderBtn.id = "libSortOrderBtn";
-    orderBtn.type = "button";
-    orderBtn.className = "miniBtn";
-    orderBtn.textContent = "↑";
-    orderBtn.title = "昇順";
-    
-    // 設定から初期値を取得
-    let sortOrder = 1;
-    try {
-      const saved = localStorage.getItem(LIB_SORT_KEY);
-      if (saved === "-1") sortOrder = -1;
-    } catch (_) { /* noop */ }
-    
-    if (sortOrder === -1) {
-      orderBtn.textContent = "↓";
-      orderBtn.title = "降順";
-    }
-    
-    orderBtn.addEventListener("click", () => {
-      sortOrder *= -1;
-      orderBtn.textContent = sortOrder === 1 ? "↑" : "↓";
-      orderBtn.title = sortOrder === 1 ? "昇順" : "降順";
-      try {
-        localStorage.setItem(LIB_SORT_KEY, String(sortOrder));
-      } catch (_) { /* noop */ }
-      
-      // ライブラリを再描画
-      if (window.Trk && window.Trk.lib && typeof window.Trk.lib.renderLib === "function") {
-        window.Trk.lib.renderLib();
-      }
-    });
-    
-    libHeader.appendChild(orderBtn);
-  }
-  
-  libSort.dataset.apkSortInjected = "1";
-}
-
-/* 5. 設定タブの再編（2026-12-17） */
-function injectSettingsReorganization() {
-  // 「書体と題字の追加」パネルを作成
-  const appearancePanel = typeof document.querySelector === "function" ? document.querySelector('details[data-i18n="secDisplay"]') : null;
-  if (!appearancePanel || document.getElementById("fontsLogosPanel")) return;
-  
-  // 新しいパネルを作成
-  const newPanel = document.createElement("details");
-  newPanel.id = "fontsLogosPanel";
-  newPanel.className = "panel";
-  newPanel.open = true;
-  
-  const summary = document.createElement("summary");
-  summary.setAttribute("data-i18n", "secFontsLogos");
-  summary.textContent = "🔤 書体と題字の追加";
-  newPanel.appendChild(summary);
-  
-  // 書体の組み合わせを移動
-  const typoLabel = appearancePanel.querySelector('label:has(#typoPairing)');
-  const typoHint = appearancePanel.querySelector('[data-i18n="typoHint"]');
-  const typoState = document.getElementById("typoState");
-  const typoUse = document.getElementById("typoUse");
-  const typoImportBtn = document.getElementById("typoImportBtn");
-  const typoImportFile = document.getElementById("typoImportFile");
-  const typoImportHint = appearancePanel.querySelector('[data-i18n="typoImportHint"]');
-  const typoImportState = document.getElementById("typoImportState");
-  
-  if (typoLabel) newPanel.appendChild(typoLabel.cloneNode(true));
-  if (typoHint) newPanel.appendChild(typoHint.cloneNode(true));
-  if (typoState) newPanel.appendChild(typoState);
-  if (typoUse) newPanel.appendChild(typoUse);
-  if (typoImportBtn) {
-    const miniActions = document.createElement("div");
-    miniActions.className = "miniActions";
-    miniActions.appendChild(typoImportBtn);
-    newPanel.appendChild(miniActions);
-  }
-  if (typoImportFile) newPanel.appendChild(typoImportFile);
-  if (typoImportHint) newPanel.appendChild(typoImportHint.cloneNode(true));
-  if (typoImportState) newPanel.appendChild(typoImportState);
-  
-  // 題字の書体を移動
-  const tfHeading = appearancePanel.querySelector('[data-i18n="tfHeading"]');
-  const titleFontPanel = document.getElementById("titleFontPanel");
-  if (tfHeading) newPanel.appendChild(tfHeading.cloneNode(true));
-  if (titleFontPanel) newPanel.appendChild(titleFontPanel);
-  
-  // 各モードの専用設定を移動
-  const modeViewPanel = document.getElementById("modeViewPanel");
-  if (modeViewPanel) newPanel.appendChild(modeViewPanel);
-  
-  // 見た目パネルの後に挿入
-  appearancePanel.parentElement.insertBefore(newPanel, appearancePanel.nextSibling);
-}
+/* ライブラリの並べ替え（追加日・長さ・向き）と「🔤 書体と題字」パネルは、上流 trk368（submodule）が持つ。
+   ここで足すと選択肢が二重になり、上流の保存値の検査（core.js の pick）とも食い違うため、APK では足さない。 */
 
 /* 6. 緊急復旧タブにdebug trk1ボタンを追加（2026-12-17） */
 function injectEmergencyPresetButton() {

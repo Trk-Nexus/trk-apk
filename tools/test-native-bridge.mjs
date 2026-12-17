@@ -1475,9 +1475,31 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
 
   const videoMaxStaged = readFileSync(join(root, "mobile-web", "js", "video-max.js"), "utf8");
   assert(videoMaxStaged.includes("holdSeekOutside"), "video-max.js が holdSeekOutside を参照");
-  /* apkHoldAllowed がプレイヤー外で holdSeekOutside を見ること */
-  const holdAllowedMatch = videoMaxStaged.match(/const apkHoldAllowed[\s\S]*?return holdOutsidePref;\s*\n\s*\}/);
-  assert(holdAllowedMatch, "apkHoldAllowed が holdOutsidePref を返す分岐を持つ");
+  /* holdSeekAllowed（trk330 の上流の関数を APK の設定へつなぎ替えたもの）を実際に評価する：
+     プレイヤー内は holdSeek、プレイヤー外は holdSeekOutside だけで決まる */
+  const holdLine = videoMaxStaged.match(/const holdSeekAllowed = \(\) => [^\n]+;/);
+  assert(holdLine && holdLine[0].includes("TrkApkUiPrefs"), "holdSeekAllowed が TrkApkUiPrefs を見る");
+  if (holdLine) {
+    const evalHold = (inPlayer, holdSeek, holdSeekOutside) => {
+      const fakeWindow = { _trkMediaPlayerMode: inPlayer, TrkApkUiPrefs: { holdSeek, holdSeekOutside } };
+      const core = { settings: { videoMaxHoldSeek: true } };   /* 上流の設定は効かないこと */
+      return new Function("window", "core", `${holdLine[0]}\nreturn holdSeekAllowed();`)(fakeWindow, core);
+    };
+    assert(evalHold(true, false, true) === false, "プレイヤー内：holdSeek OFF なら長押し不可（上流の設定や Outside には左右されない）");
+    assert(evalHold(true, true, false) === true, "プレイヤー内：holdSeek ON なら長押し可");
+    assert(evalHold(false, true, false) === false, "プレイヤー外：holdSeekOutside OFF（既定）なら長押し不可");
+    assert(evalHold(false, false, true) === true, "プレイヤー外：holdSeekOutside ON なら長押し可");
+  }
+  /* 上流の同じ意味の欄（trk330）は staged copy から外れていること（欄が 2 つ並ばない） */
+  const stagedIndex = readFileSync(join(root, "mobile-web", "index.html"), "utf8");
+  for (const id of ["effectsNow", "videoMaxHoldSeek", "playerExitEffects"]) {
+    assert(!stagedIndex.includes(`id="${id}"`), `上流の ${id} 欄は APK では出さない`);
+  }
+  assert((stagedIndex.match(/id="trkApkCompactEffects"/g) || []).length === 1, "簡略操作の欄は 1 つだけ");
+  const shellStaged = readFileSync(join(root, "mobile-web", "js", "mobile-shell.js"), "utf8");
+  assert(shellStaged.includes("!(window.TrkApkUiPrefs && window.TrkApkUiPrefs.compactEffects)"), "エフェクトへの移動は compactEffects で切り替える");
+  assert(shellStaged.includes("!!(window.TrkApkUiPrefs && window.TrkApkUiPrefs.effectsNow)"), "通常タブの曲名・再生は effectsNow で切り替える");
+  assert(!shellStaged.includes("core.settings.playerExitEffects !== false"), "上流の playerExitEffects はもう見ない");
 
   /* apk-ux.js に新しい設定の UI がある */
   const uxSrc = readFileSync(join(root, "apk", "js", "apk-ux.js"), "utf8");
