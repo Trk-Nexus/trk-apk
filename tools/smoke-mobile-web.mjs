@@ -64,9 +64,10 @@ try {
     /* Upstream may refresh its MediaSession handlers during state updates; install the
        probe after those updates so it cannot be replaced before dispatch. */
     navigator.mediaSession.setActionHandler('trk-smoke-probe', details => { dispatched = details.seekTime; });
+    const probeHandlerRegistered = window.__trkMediaHandlers?.has('trk-smoke-probe') === true;
     window.TrkMediaDispatch('trk-smoke-probe', { seekTime: 42 });
     await new Promise(resolve => setTimeout(resolve, 100));
-    return { native: window.TrkNative.available, scripts, states: window.__mediaStates.slice(sentFrom), permissionDelta: window.__notifyRequests - permissionBefore, permissionTotal: window.__notifyRequests, dispatched, skins: window.TrkBrowse.skins().length };
+    return { native: window.TrkNative.available, scripts, states: window.__mediaStates.slice(sentFrom), permissionDelta: window.__notifyRequests - permissionBefore, permissionTotal: window.__notifyRequests, dispatched, probeHandlerRegistered, skins: window.TrkBrowse.skins().length };
   });
   console.log(`SMOKE_PROBE dispatched=${String(result.dispatched)} states=${result.states.length}`);
   assert.equal(result.native, true);

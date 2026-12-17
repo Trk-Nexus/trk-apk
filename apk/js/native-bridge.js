@@ -238,6 +238,7 @@
    * 登録済みハンドラを呼ぶ（上流と同じ関数を呼ぶので UI と必ず同期する）。 */
   (function installMediaSessionBridge() {
     const handlers = new Map();
+    window.__trkMediaHandlers = handlers; /* smoke diagnostics; action callbacks remain private to the bridge */
     let metaObj = null;
     let playbackState = "none";
     let positionState = null;
