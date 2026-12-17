@@ -27,10 +27,18 @@ jobs:
           SMOKE_CHROME: /usr/bin/google-chrome
           SMOKE_CHROME_ARGS: '["--no-sandbox", "--disable-dev-shm-usage"]'
       - name: Staged APK overlay browser smoke
-        run: npm run smoke:mobile
+        shell: bash
+        run: npm run smoke:mobile 2>&1 | tee "$RUNNER_TEMP/staged-mobile-smoke.log"
         env:
           SMOKE_CHROME: /usr/bin/google-chrome
           SMOKE_CHROME_ARGS: '["--no-sandbox", "--disable-dev-shm-usage"]'
+      - name: Preserve staged smoke diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: staged-mobile-smoke-log
+          path: ${{ runner.temp }}/staged-mobile-smoke.log
+          if-no-files-found: ignore
       - name: Real playback smoke (button pause/resume, background keep, position guard)
         run: npm run smoke:playback
         env:
