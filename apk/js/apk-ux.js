@@ -288,20 +288,8 @@
       openBrowse.addEventListener("click", () => { openBrowser(); });
       fileRow.append(openBrowse);
 
-      const presetRow = el("div", "trkApkRow");
-      const presetButton = el("button", "", "🧪 テスト設定 debug trk1 を適用");
-      presetButton.type = "button";
-      presetButton.id = "trkApkPresetTrk1";
-      const presetStatus = el("div", "hint", "音量を最大にし、指定した設定を上書きして再読み込みします。CLI からも debug trk1 で呼び出せます。");
-      presetStatus.setAttribute("role", "status");
-      presetButton.addEventListener("click", () => {
-        const api = window.TrkApkPresets;
-        if (!api) { presetStatus.textContent = "プリセットを読み込めませんでした。"; return; }
-        const res = api.apply("trk1");
-        presetStatus.textContent = res.out.map(x => x.text).join(" ");
-      });
-      presetRow.append(presetButton, presetStatus);
-      wrap.append(...backgroundRows, backgroundHint, ...interactionRows, orientRow, swipeRow, hint, fileRow, presetRow);
+      /* 🔄 2026-12-17: presetRow は緊急復旧タブに移動（apk-ux.jsからは削除） */
+      wrap.append(...backgroundRows, backgroundHint, ...interactionRows, orientRow, swipeRow, hint, fileRow);
       box.insertAdjacentElement("afterend", wrap);
       setSwipe(swipeMode, true);
       updateHints();
@@ -396,6 +384,20 @@
     if (compact && window.TrkApkUiPrefs) {
       compact.checked = window.TrkApkUiPrefs.compactEffects;
       compact.addEventListener("change", () => window.TrkApkUiPrefs.set("compactEffects", compact.checked));
+    }
+    /* 🔄 2026-12-17: 緊急復旧タブの「テスト設定 debug trk1」ボタンにイベントリスナーを追加 */
+    const presetBtn = typeof document.getElementById === "function" ? document.getElementById("trkApkPresetTrk1") : null;
+    const presetStatus = typeof document.getElementById === "function" ? document.getElementById("trkApkPresetTrk1Status") : null;
+    if (presetBtn) {
+      presetBtn.addEventListener("click", () => {
+        const api = window.TrkApkPresets;
+        if (!api) {
+          if (presetStatus) presetStatus.textContent = "プリセットを読み込めませんでした。";
+          return;
+        }
+        const res = api.apply("trk1");
+        if (presetStatus) presetStatus.textContent = res.out.map(x => x.text).join(" ");
+      });
     }
     injectSettings();
     injectLibraryButton();
