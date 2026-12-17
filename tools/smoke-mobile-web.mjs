@@ -55,6 +55,7 @@ try {
     navigator.mediaSession.playbackState = 'paused';
     const sentFrom = window.__mediaStates.length;
     const permissionBefore = window.__notifyRequests;
+    const mediaSessionProbe = { own: Object.getOwnPropertyDescriptor(navigator, 'mediaSession'), proto: Object.getOwnPropertyDescriptor(Object.getPrototypeOf(navigator), 'mediaSession'), setter: navigator.mediaSession.setActionHandler.toString().slice(0, 100) };
     let dispatched = null;
     navigator.mediaSession.setActionHandler('seekto', details => { dispatched = details.seekTime; });
     navigator.mediaSession.metadata = new MediaMetadata({ title: 'Smoke track', artist: 'Smoke artist' });
@@ -64,7 +65,7 @@ try {
     navigator.mediaSession.playbackState = 'playing';
     window.TrkMediaDispatch('seekto', { seekTime: 42 });
     await new Promise(resolve => setTimeout(resolve, 100));
-    return { native: window.TrkNative.available, scripts, states: window.__mediaStates.slice(sentFrom), permissionDelta: window.__notifyRequests - permissionBefore, permissionTotal: window.__notifyRequests, dispatched, skins: window.TrkBrowse.skins().length };
+    return { native: window.TrkNative.available, scripts, states: window.__mediaStates.slice(sentFrom), permissionDelta: window.__notifyRequests - permissionBefore, permissionTotal: window.__notifyRequests, dispatched, mediaSessionProbe, skins: window.TrkBrowse.skins().length };
   });
   console.log('Staged media probe:', JSON.stringify(result));
   assert.equal(result.native, true);
