@@ -37,7 +37,7 @@ jobs:
         shell: bash
         run: |
           if [ -f "$RUNNER_TEMP/staged-mobile-smoke.log" ]; then
-            tail -n 12 "$RUNNER_TEMP/staged-mobile-smoke.log" | while IFS= read -r line; do
+            tail -n 30 "$RUNNER_TEMP/staged-mobile-smoke.log" | while IFS= read -r line; do
               line=${line//'%'/'%25'}; line=${line//$'\r'/'%0D'}; line=${line//$'\n'/'%0A'}
               echo "::error title=staged mobile smoke::$line"
             done

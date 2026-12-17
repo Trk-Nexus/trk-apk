@@ -66,6 +66,7 @@ try {
     await new Promise(resolve => setTimeout(resolve, 100));
     return { native: window.TrkNative.available, scripts, states: window.__mediaStates.slice(sentFrom), permissionDelta: window.__notifyRequests - permissionBefore, permissionTotal: window.__notifyRequests, dispatched, skins: window.TrkBrowse.skins().length };
   });
+  console.log('Staged media probe:', JSON.stringify(result));
   assert.equal(result.native, true);
   assert.ok(result.scripts.indexOf('js/native-bridge.js') >= 0 && result.scripts.indexOf('js/native-bridge.js') < result.scripts.indexOf('js/fx-dock.js'), 'bridge must load before fx-dock');
   assert.ok(result.states.some(s => s.title === 'Smoke track' && s.artist === 'Smoke artist'));
