@@ -47,6 +47,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Dependency audit
+        run: npm audit --audit-level=low
+
+      - name: Mobile shell UX regression checks
+        run: npm run test:mobile-shell-ux
+
       - name: Stage mobile-web（上流ステージング＋オーバーレイ）と cap sync
         run: npm run cap:sync
 

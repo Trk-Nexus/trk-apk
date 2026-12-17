@@ -21,6 +21,7 @@ jobs:
       - run: npm ci
       - run: npm run prepare:mobile
       - run: npm run test:bridge
+      - run: npm run test:mobile-shell-ux
       - name: Pinned upstream browser smoke
         run: npm run smoke:upstream
         env:
@@ -49,6 +50,11 @@ jobs:
           name: staged-mobile-smoke-log
           path: ${{ runner.temp }}/staged-mobile-smoke.log
           if-no-files-found: ignore
+      - name: Mobile shell UX regression (settings icon/width, navigation in player)
+        run: npm run smoke:mobile-shell-ux
+        env:
+          SMOKE_CHROME: /usr/bin/google-chrome
+          SMOKE_CHROME_ARGS: '["--no-sandbox", "--disable-dev-shm-usage"]'
       - name: Real playback smoke (button pause/resume, background keep, position guard)
         run: npm run smoke:playback
         env:

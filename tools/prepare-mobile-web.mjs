@@ -178,8 +178,26 @@ if (fs.existsSync(bridgeScript)) {
     ['const showNow = open || core.settings.effectsNow !== false;',
      'const showNow = open || !!(window.TrkApkUiPrefs && window.TrkApkUiPrefs.effectsNow);'],
     ['if (core.video) for (const event of ["play", "pause", "ended"]) core.video.addEventListener(event, syncEffects);',
-     'if (core.video) for (const event of ["play", "pause", "ended"]) core.video.addEventListener(event, syncEffects);\n  addEventListener("trk-apk-ui-prefs", syncEffects);']
+     'if (core.video) for (const event of ["play", "pause", "ended"]) core.video.addEventListener(event, syncEffects);\n  addEventListener("trk-apk-ui-prefs", syncEffects);'],
+    ['nav.hidden = core.phase !== "title" || !select || select.hidden || document.body.classList.contains("study-room-open") || blockingModal;',
+     '/* APK: player open hides selectScreen, but its bottom navigation remains in the dialog. */\n    nav.hidden = core.phase !== "title" || (!open && (!select || select.hidden)) || document.body.classList.contains("study-room-open") || blockingModal;'],
+    ['if (!node.closest("[hidden]") && !node.classList.contains("mediaDialog")) return true;',
+     'if (!node.closest("[hidden]") && !node.classList.contains("mediaDialog") && !(node.classList.contains("mediaOverlay") && isMediaOpen())) return true;']
   ]);
+  patchFile("main.js", [
+    ['headTools.register({ id: "openSettingsBtn", order: 20, labelKey: "openSettings", onActivate: () => core.openSettings() });',
+     'headTools.register({ id: "openSettingsBtn", order: 20, icon: "⚙", labelKey: "openSettings", onActivate: () => core.openSettings() });']
+  ]);
+  const mobileCssPath = path.join(destination, "css", "mobile-shell.css");
+  let mobileCss = fs.readFileSync(mobileCssPath, "utf8");
+  const mobileCardRule = '.trk-mobile #stage[data-phase="title"] .card {\n  width: 100%;';
+  const mobileCardPatched = '.trk-mobile #stage[data-phase="title"] .card {\n  box-sizing: border-box;\n  width: 100%;';
+  if (mobileCss.split(mobileCardRule).length !== 2) throw new Error("Upstream mobile shell card rule changed; review APK width fix");
+  mobileCss = mobileCss.replace(mobileCardRule, mobileCardPatched);
+  const cardRuleEnd = 'calc(100px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));\n}';
+  if (mobileCss.split(cardRuleEnd).length !== 2) throw new Error("Upstream mobile shell card padding changed; review APK width fix");
+  mobileCss = mobileCss.replace(cardRuleEnd, cardRuleEnd + '\n/* APK: keep settings readable on wide phones/tablets while preserving card scrolling. */\n.trk-mobile #settingsScreen .card.wide { width: min(100%, 760px); max-width: 760px; box-sizing: border-box; margin-inline: auto; }');
+  fs.writeFileSync(mobileCssPath, mobileCss);
   /* 2026-12-17: イヤホン操作でゲームモードに入らない（❓謎設定 noAutoGameFromHw） */
   patchFile("media-player-mode.js", [
     ['act("previoustrack", () => mediaActive() ? stepMedia(-1) : sessionSong(-1));',

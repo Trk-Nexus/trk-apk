@@ -16,6 +16,9 @@ export SMOKE_CHROME=/path/to/chromium
 npm run smoke:upstream
 npm run smoke:mobile
 npm run smoke:playback
+npm run smoke:mobile-shell-ux
+npm run smoke:buttons
+npm run smoke:stability
 npm run smoke:presets
 ```
 
