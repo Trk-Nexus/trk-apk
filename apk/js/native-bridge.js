@@ -19,6 +19,32 @@
 (() => {
   "use strict";
 
+  /* ================= 2026-12-17：音の安定を優先（Web Audio の出力バッファ） =================
+   * エフェクト・アンプ・スペクトラム・平準化を使うと、曲の音は Web Audio（AudioContext）を通る。
+   * AudioContext の既定（latencyHint "interactive"）は出力バッファが小さく、画面オフで CPU が
+   * 落ちると読み出しが間に合わず、音が飛ぶことがある。設定で "playback" を選んだときだけ、
+   * 上流が作る AudioContext の既定を大きいバッファにする（遅延は増える＝ゲームのタイミング補正に影響）。
+   * AudioContext は作り直せないので、上流のスクリプトより前（ここ）で包み、次の起動から効く。 */
+  const AUDIO_LATENCY_KEY = "trk_apk_audio_latency";
+  (function installAudioLatencyPref() {
+    let hint = "";
+    try { hint = localStorage.getItem(AUDIO_LATENCY_KEY) || ""; } catch (_) { /* noop */ }
+    if (hint !== "playback" && hint !== "balanced") return;
+    for (const name of ["AudioContext", "webkitAudioContext"]) {
+      const C = window[name];
+      if (typeof C !== "function" || C.__trkLatency) continue;
+      const Wrapped = function AudioContext(options) {
+        const o = Object.assign({}, options || {});
+        if (o.latencyHint === undefined) o.latencyHint = hint;
+        return new C(o);
+      };
+      Wrapped.prototype = C.prototype;
+      Wrapped.__trkLatency = hint;
+      try { Object.setPrototypeOf(Wrapped, C); } catch (_) { /* noop */ }
+      window[name] = Wrapped;
+    }
+  })();
+
   const MAX_MATERIALIZE = 96 * 1024 * 1024;   /* 「💾 端末に残す」ON 時に実体化する上限 */
   const MAX_BRIDGE_READ = 32 * 1024 * 1024;   /* base64 ブリッジで読む上限（fetch が使えないときの予備） */
   const MAX_FETCH_READ = 256 * 1024 * 1024;   /* M2.6: /trk-file を fetch で読む上限（解析・逆再生など全体読み） */
@@ -176,6 +202,7 @@
           // A broadcast supersedes any older in-flight getScreenState result.
           screenCheck++; screenCheckPending = false;
           screenOn = st.interactive;
+          try { healthAdd("screen", screenOn ? "on" : "off"); } catch (_) { /* noop */ }
           if (document.hidden && bgInScope() && !bgAllowed(!screenOn)) bgPauseNow(screenOn ? "background off" : "screen-off off");
         })).catch(() => {});
       }
@@ -1221,6 +1248,7 @@
       if (bgKeep.tries.length >= BG_KEEP.maxTries) { console.info("[trk-media] unexpected pause while hidden; retry budget used"); return; }
       bgKeep.tries.push(now);
       console.info("[trk-media] unexpected pause while hidden; resuming at t=" + t.toFixed(1));
+      try { healthAdd("resume(auto)", "after unasked pause while hidden"); } catch (_) { /* noop */ }
       setTimeout(() => {
         if (!document.hidden || !v.paused || v.ended || Date.now() - bgKeep.askedAt < BG_KEEP.askedMs || !bgKeepWanted()) return;
         wakeAudioContexts();
@@ -1238,6 +1266,7 @@
       const t = Number(v.currentTime) || 0;
       if (t >= 1) return;
       console.info("[trk-media] playback restarted from the top after pause; restoring t=" + saved.toFixed(1));
+      try { healthAdd("restore", "restarted from top; back to " + saved.toFixed(1)); } catch (_) { /* noop */ }
       v.currentTime = saved;
     } catch (_) { /* noop */ }
   }
@@ -1260,9 +1289,82 @@
      play()/pause() をこの外装が上書きしていた。すると audio-keep は「アプリが頼んだ一時停止」を
      見分けられず、画面に出ている間は一時停止を 0.25 秒後に勝手に再開し、裏で一時停止した曲も
      画面に戻ったとたんに鳴り出していた。先に付ければ audio-keep が外装ごと包む（順番：audio-keep → 外装）。 */
+  /* ================= 2026-12-17：再生の健康記録（音が速い・飛ぶ、の切り分け用） =================
+   * 実機で「音が速くなる」「飛ぶ」が起きたとき、何が起きていたかを残す（端末の中だけ。最新 200 件）。
+   * ・drift … 再生位置の進み方が、時計×再生速度から 15% 以上ずれた（＝実際に速い／遅い）
+   * ・jump  … アプリのシーク以外で位置が 1.5 秒以上跳んだ（＝飛んだ）
+   * ・waiting / stalled … 読み込みが間に合わず止まった
+   * ・pause(unasked) … アプリが頼んでいない一時停止（裏で WebView が止めた等）
+   * ・ac … AudioContext の状態の変化、vis … 画面の表示・非表示、rate … 再生速度の変化
+   * CLI の bugcheck playback で読める。window.TrkPlaybackHealth.log() でも取れる。 */
+  const health = { list: [], last: null, counts: {} };
+  function healthAdd(kind, detail) {
+    try {
+      const v = document.getElementById && document.getElementById("video");
+      const row = {
+        at: Date.now(), kind, detail: detail || "",
+        t: v ? Math.round((Number(v.currentTime) || 0) * 100) / 100 : null,
+        rate: v ? Number(v.playbackRate) || 1 : null,
+        hidden: !!(typeof document !== "undefined" && document.hidden),
+        screenOn,
+        ac: audioContexts().map(ac => ac.state + (ac.baseLatency ? "/" + Math.round(ac.baseLatency * 1000) + "ms" : "")).join(",")
+      };
+      health.list.push(row);
+      if (health.list.length > 200) health.list.splice(0, health.list.length - 200);
+      health.counts[kind] = (health.counts[kind] || 0) + 1;
+    } catch (_) { /* noop */ }
+  }
+  function attachHealth(v) {
+    if (!v || v.__trkHealth || typeof v.addEventListener !== "function") return false;
+    v.__trkHealth = true;
+    const reset = () => { health.last = null; };
+    v.addEventListener("timeupdate", () => {
+      try {
+        if (v.paused || v.seeking) { reset(); return; }
+        const now = performance.now(), t = Number(v.currentTime) || 0, rate = Number(v.playbackRate) || 1;
+        const last = health.last;
+        if (!last || last.rate !== rate) { health.last = { now, t, rate }; return; }
+        const wall = (now - last.now) / 1000;
+        if (wall < 2) return;
+        const moved = t - last.t, expect = wall * rate;
+        if (Date.now() - bgKeep.userSeekAt > BG_KEEP.seekGraceMs) {
+          if (Math.abs(moved - expect) >= 1.5) healthAdd("jump", "moved " + moved.toFixed(2) + "s in " + wall.toFixed(2) + "s");
+          else if (wall <= 8 && (moved / expect > 1.15 || moved / expect < 0.85)) healthAdd("drift", "x" + (moved / wall).toFixed(2) + " (rate " + rate + ")");
+        }
+        health.last = { now, t, rate };
+      } catch (_) { /* noop */ }
+    });
+    for (const t of ["waiting", "stalled", "seeking", "emptied", "loadstart", "ended"]) v.addEventListener(t, () => { reset(); if (t === "waiting" || t === "stalled") healthAdd(t); });
+    v.addEventListener("ratechange", () => { reset(); healthAdd("rate", "→ " + v.playbackRate); });
+    v.addEventListener("play", () => { reset(); healthAdd("play"); });
+    v.addEventListener("pause", () => { reset(); healthAdd(Date.now() - bgKeep.askedAt < BG_KEEP.askedMs ? "pause" : "pause(unasked)"); });
+    return true;
+  }
+  const watchedAc = typeof WeakSet === "function" ? new WeakSet() : null;
+  function watchHealthContexts() {
+    for (const ac of audioContexts()) {
+      if (!watchedAc || watchedAc.has(ac) || typeof ac.addEventListener !== "function") continue;
+      watchedAc.add(ac);
+      healthAdd("ac", "found " + ac.state + " latencyHint=" + (window.AudioContext && window.AudioContext.__trkLatency || "interactive"));
+      try { ac.addEventListener("statechange", () => healthAdd("ac", ac.state)); } catch (_) { /* noop */ }
+    }
+  }
+  if (typeof setInterval === "function") setInterval(watchHealthContexts, 3000);
+  if (typeof document !== "undefined" && document && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", () => healthAdd("vis", document.hidden ? "hidden" : "visible"));
+  }
+  window.TrkPlaybackHealth = Object.freeze({
+    log: () => health.list.slice(),
+    counts: () => Object.assign({}, health.counts),
+    clear: () => { health.list.length = 0; for (const k of Object.keys(health.counts)) delete health.counts[k]; },
+    latency: () => { try { return localStorage.getItem(AUDIO_LATENCY_KEY) || "interactive"; } catch (_) { return "interactive"; } },
+    setLatency: hint => { try { if (hint === "playback" || hint === "balanced") localStorage.setItem(AUDIO_LATENCY_KEY, hint); else localStorage.removeItem(AUDIO_LATENCY_KEY); } catch (_) { /* noop */ } }
+  });
+
   function installVideoFacadeAndKeep() {
     const ok = installVideoFacade();
     try { attachKeep(document.getElementById("video")); } catch (_) { /* noop */ }
+    try { attachHealth(document.getElementById("video")); } catch (_) { /* noop */ }
     return ok;
   }
   if (typeof document !== "undefined" && document) {

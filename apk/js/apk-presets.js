@@ -165,11 +165,34 @@
       lines.push("  bugcheck cache     - Show transcode cache info");
       lines.push("  bugcheck permissions - Check URI permissions");
       lines.push("  bugcheck logs      - Show recent debug logs");
+      lines.push("  bugcheck playback  - Playback health (drift / jumps / unasked pauses)");
       lines.push("");
 
       return result("info", lines.join("\n"));
     }
 
+    if (subcmd === "playback") {
+      /* 2026-12-17：再生の健康記録（音が速い・飛ぶ、の切り分け） */
+      const h = window.TrkPlaybackHealth;
+      if (!h) return result("err", "再生の記録がありません（ブリッジが読み込まれていません）。");
+      const counts = h.counts(), rows = h.log();
+      lines.push("=== Playback health ===");
+      lines.push("audio latency: " + h.latency());
+      lines.push("counts: " + (Object.keys(counts).length ? Object.keys(counts).map(k => k + "=" + counts[k]).join(" ") : "(none)"));
+      lines.push("");
+      for (const r of rows.slice(-40)) {
+        const d = new Date(r.at);
+        const hh = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0") + ":" + String(d.getSeconds()).padStart(2, "0");
+        lines.push(hh + " " + r.kind + (r.detail ? " " + r.detail : "") + " | t=" + r.t + " rate=" + r.rate + (r.hidden ? " hidden" : "") + (r.screenOn === false ? " screen-off" : "") + (r.ac ? " ac=" + r.ac : ""));
+      }
+      lines.push("");
+      lines.push("drift＝速さのずれ、jump＝飛び、pause(unasked)＝頼んでいない停止。bugcheck playback clear で消去。");
+      return result("info", lines.join("\n"));
+    }
+    if (subcmd === "playback clear") {
+      if (window.TrkPlaybackHealth) window.TrkPlaybackHealth.clear();
+      return result("info", "再生の記録を消しました。");
+    }
     if (subcmd === "uri") {
       if (!core || !core.currentSong) {
         return result("err", "曲が選択されていません。");

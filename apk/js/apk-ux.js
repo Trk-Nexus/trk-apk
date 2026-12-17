@@ -266,6 +266,15 @@
         backgroundRows.push(row);
       }
       const backgroundHint = el("div", "hint", "OFFにした場面では一時停止します。戻っても自動では再開しません。ゲーム中は従来どおり止まります。");
+      /* 2026-12-17：音の安定を優先（Web Audio の出力バッファを大きく。次の起動から） */
+      const health = window.TrkPlaybackHealth;
+      const stableRow = el("div", "trkApkRow"), stableLabel = el("label", ""), stableInput = el("input", "");
+      stableInput.type = "checkbox"; stableInput.id = "trkApkStableAudio";
+      stableInput.checked = !!(health && health.latency() === "playback");
+      stableInput.addEventListener("change", () => { if (health) health.setLatency(stableInput.checked ? "playback" : ""); });
+      stableLabel.append(stableInput, document.createTextNode(" 音の安定を優先する（エフェクト・アンプ使用時の音飛び対策。既定OFF）"));
+      stableRow.append(stableLabel);
+      const stableHint = el("div", "hint", "画面オフや裏での音飛びを減らすため、音の出力に余裕を持たせます。アプリを開き直すと効きます。音がわずかに遅れるので、ゲームではタイミング補正の見直しが要ることがあります。");
       const interactionRows = [];
       for (const [name, id, text] of [
         ["holdSeek", "trkApkHoldSeek", " プレイヤーの全画面で長押しによる巻き戻し・早送りを使う（既定OFF）"],
@@ -289,7 +298,7 @@
       fileRow.append(openBrowse);
 
       /* 🔄 2026-12-17: presetRow は緊急復旧タブに移動（apk-ux.jsからは削除） */
-      wrap.append(...backgroundRows, backgroundHint, ...interactionRows, orientRow, swipeRow, hint, fileRow);
+      wrap.append(...backgroundRows, backgroundHint, stableRow, stableHint, ...interactionRows, orientRow, swipeRow, hint, fileRow);
       box.insertAdjacentElement("afterend", wrap);
       setSwipe(swipeMode, true);
       updateHints();
