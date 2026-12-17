@@ -118,6 +118,9 @@ globalThis.fetch = async (url, init = {}) => {
   if (!s.includes("/trk-file?")) return __realFetch(url, init);
   fetchCalls++;
   if (fetchMode === "fail") throw new TypeError("Failed to fetch");
+  /* 2026-12-17：共有の許可切れ（TrkFileServer が 403）・ファイルなし（404） */
+  if (fetchMode === "forbidden") return { status: 403, async arrayBuffer() { return new ArrayBuffer(0); } };
+  if (fetchMode === "missing") return { status: 404, async arrayBuffer() { return new ArrayBuffer(0); } };
   const u = new globalThis.__RealURL(s);
   const target = u.searchParams.get("u");
   const body = target === "content://x/big.flac" ? Buffer.alloc(BIG, 7) : DATA;
@@ -524,6 +527,44 @@ assert(T.markMvSongs() === false, "folderSongs 無しでは markMvSongs は安�
     assert(t.up() === 1, "変換できなかったことは上流へ error で1回だけ伝える");
     TP.transcodeMode = "ok";
     TP.transcode = origTranscode;
+  }
+
+  /* 2026-12-17：/trk-file が読めない（403＝許可切れ／404＝ファイルなし）ときは変換へ回さず、理由を出して上流へ */
+  for (const [mode, label] of [["forbidden", "403（共有の許可切れ）"], ["missing", "404（ファイルなし）"]]) {
+    fetchMode = mode; TP.calls.length = 0;
+    const toasts = [];
+    const prevPlay = globalThis.Trk;
+    globalThis.Trk = Object.assign({}, prevPlay || {}, { play: Object.assign({}, (prevPlay && prevPlay.play) || {}, { showToast: m => toasts.push(m) }) });
+    t = mkVideo(); t.v.src = alac; t.v.dispatchEvent(new Event("error"));
+    let s3 = null;
+    const p3 = t.v.play().then(() => { s3 = "resolved"; }, () => { s3 = "rejected"; });
+    for (let i = 0; i < 6; i++) await tick();
+    await p3;
+    assert(!TP.calls.some(c => c[0] === "transcode"), label + "：変換を始めない（0% のまま待たせない）");
+    assert(t.up() === 1, label + "：上流へ error を1回だけ渡す（理由表示・自動スキップ）");
+    assert(s3 === "resolved", label + "：確かめている間の play() は保留し、そのあと解決（曲のせいにしない）");
+    assert(toasts.some(m => m.includes("🔒")), label + "：読めない理由を知らせる");
+    assert(!document.getElementById || !document.getElementById("trkConvertPill"), label + "：「変換中」の表示を出さない");
+    globalThis.Trk = prevPlay;
+  }
+  fetchMode = "ok";
+
+  /* 2026-12-17：ネイティブ側が「進まない／許可なし」で失敗したときも、上流へ1回だけ返す */
+  for (const code of ["stalled", "no_permission"]) {
+    TP.calls.length = 0;
+    TP.transcode = function (a) { this.calls.push(["transcode", a.uri]); return Promise.reject(Object.assign(new Error(code), { code })); };
+    t = mkVideo(); t.v.src = alac; t.v.dispatchEvent(new Event("error"));
+    for (let i = 0; i < 6; i++) await tick();
+    assert(TP.calls.some(c => c[0] === "transcode") && t.up() === 1, "変換の失敗（" + code + "）は上流へ error で1回だけ");
+  }
+  TP.transcode = origTranscode;
+
+  /* 2026-12-17：Media3 1.11.1（1.8 より後）はレンダラーの準備を AudioSink.hasPendingData() だけで決める。
+     変換用の CaptureSink がここで false を返すと BUFFERING のまま 0% で止まる（回帰防止の静的確認） */
+  {
+    const pcm = readFileSync(join(root, "android", "app", "src", "main", "java", "com", "trk", "agrg", "TrkPcmTranscoder.java"), "utf8");
+    assert(/hasPendingData\(\)\s*\{\s*return out != null && !ended;\s*\}/.test(pcm), "変換の AudioSink は書いている間「未再生のデータあり」と答える（READY に進む）");
+    assert(/STALL_MS/.test(pcm) && /"stalled"/.test(pcm), "変換が進まないときは 20 秒でエラーにする（0% のまま待たせない）");
   }
 
   /* 端末の曲以外（blob:）・読み込み失敗（code 2）は触らない */

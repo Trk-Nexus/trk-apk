@@ -1593,8 +1593,55 @@
     try { e.stopImmediatePropagation(); } catch (_) { /* noop */ }
     const token = fb.token;
     const playerMode = typeof globalThis !== "undefined" && globalThis._trkMediaPlayerMode === true;
-    if (unplayableMode === "native" && playerMode && trkPlayerPlugin()) startNativeFallback(v, src, uri);
-    else startConvert(v, src, uri, token, playerMode);
+    /* 2026-12-17：WebView の「形式に対応していない」（code 4）は、ファイルを読めなかったとき
+       （共有の許可切れ・移動・削除で /trk-file が 403/404）にも出る。変換やネイティブへ回す前に
+       1 バイトだけ読んで確かめ、読めなければ理由を出して上流へ返す（変換しても読めないので）。
+       確かめている間の play() は「曲の失敗」にしない（上流 Patch C の自動スキップ対策）。 */
+    fb.converting = true;
+    setWaitPlay();
+    probeReadable(src).then(status => {
+      if (token !== fb.token || fb.src !== src) return;   /* 確かめている間に別の曲へ移った */
+      if (status === 403 || status === 404) {
+        fb.converting = false;
+        clearWaitPlay();
+        console.warn("[trk-media] trk-file not readable (" + status + "); not converting uri=", uri);
+        notify(unreadableMessage(status === 403 ? "no_permission" : "not_found"));
+        fire(v, "error");                                 /* 上流が理由を出し、プレイヤーは自動で次へ */
+        return;
+      }
+      if (unplayableMode === "native" && playerMode && trkPlayerPlugin()) {
+        fb.converting = false;
+        const waited = !!fb.waitPlay;
+        clearWaitPlay();
+        startNativeFallback(v, src, uri);
+        if (waited) { try { v.play(); } catch (_) { /* noop */ } }
+      } else {
+        startConvert(v, src, uri, token, playerMode);
+      }
+    });
+  }
+
+  /* /trk-file を 1 バイトだけ読む。返り値は HTTP の状態（読めない環境・通信の失敗は 0＝「確かめられない」→ 従来どおり進める） */
+  function probeReadable(src) {
+    if (typeof fetch !== "function") return Promise.resolve(0);
+    let done = false;
+    return new Promise(resolve => {
+      const finish = st => { if (!done) { done = true; resolve(st); } };
+      setTimeout(() => finish(0), 3000);
+      try {
+        fetch(src, { headers: { Range: "bytes=0-0" }, cache: "no-store" })
+          .then(res => {
+            try { if (res.body && typeof res.body.cancel === "function") res.body.cancel().catch(() => {}); } catch (_) { /* noop */ }
+            finish(res ? res.status : 0);
+          })
+          .catch(() => finish(0));
+      } catch (_) { finish(0); }
+    });
+  }
+  function unreadableMessage(code) {
+    return code === "no_permission"
+      ? "🔒 この曲を読めません（共有の許可が切れたようです）。「📤 ミュージックフォルダを共有」で、そのフォルダを選び直してください"
+      : "🔒 この曲のファイルが見つかりません（移動・削除された可能性があります）。↻ 再スキャンしてください";
   }
 
   function startNativeFallback(v, src, uri) {
@@ -1664,6 +1711,9 @@
       const waited = !!fb.waitPlay;       /* 変換中の play() を待っているか（ネイティブへ切り替えるなら鳴らし直す） */
       clearWaitPlay();
       const code = err && (err.code || err.message);
+      if (code === "superseded") return;
+      if (code === "no_permission" || code === "not_found") notify(unreadableMessage(code));
+      else if (code === "stalled" || code === "timeout") notify("⚠️ 変換が進まなかったため、この曲を飛ばします");
       if (playerMode && (code === "too_long" || code === "too_large") && trkPlayerPlugin()) {
         notify("⏱ 長い曲なので、ネイティブで再生します（この曲だけエフェクトなし）");
         startNativeFallback(v, src, uri);

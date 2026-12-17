@@ -170,3 +170,15 @@
 - **二重出力**（プロキシ化漏れで element と ExoPlayer が同時に鳴る → `play()` 直前に element を `muted` 化する保険を P2 に組む）
 - **Media3 バージョン**（compileSdk 36 / AGP 8.13 で安定する最新 stable を採用、AndroidX media とは無関係）
 - M3 のプラットフォーム MediaSession 実装（ゼロ依存）と Media3 MediaSession の**重複統合**を P1 で整理
+
+## 2026-12-17：「再生できる形に変換中… 0%」で止まる件
+
+- **原因（変換が進まない）**：Media3 1.8 より後（少なくとも 1.11.1）では、`MediaCodecAudioRenderer`／`DecoderAudioRenderer` の `isReady()` は `AudioSink.hasPendingData()` だけで決まる（1.8 までは「または デコーダー側の準備」も見ていた。1.11.1 の jar でも `super.isReady()` を呼ばないことを確認）。`TrkPcmTranscoder.CaptureSink.hasPendingData()` が常に `false` だったため、レンダラーが一度も READY にならず、プレイヤーは BUFFERING のまま止まっていた。進み具合は READY になってから送っていたので、表示は 0% のまま。5分の見張りまでエラーにもならなかった。
+- **修正**：`hasPendingData()` を「書き始めてから終わりまで true」にした。進み具合と「進まない」見張り（20秒、音が増えなければ `stalled`）は READY を待たずに始める。長さは分かった時点で取る。
+- **同時に直したこと**
+  - `/trk-file` が開けないとき、許可が無ければ 403、ファイルが無ければ 404 を返す（従来はどちらも 404 で理由を捨てていた）。
+  - WebView の「形式に対応していない」（code 4）は、読めないときにも出る。そのため変換へ回す前に 1 バイトだけ読んで確かめ、403/404 なら変換せずに理由を出して上流へ返す。
+  - 変換ごとに別の `.part` を使う（取り消した前の変換が同じファイルを消さないように）。古い `.part` は掃除する。
+  - 取り消し後に届いた失敗は `superseded` として返す。
+  - ExoPlayer の許可エラー・ファイルなしは `no_permission`／`not_found` として JS へ返す。
+- **Media3 を上げるとき**：`AudioSink` を自前で実装している箇所（`CaptureSink`）は、レンダラーの準備判定の変更に直接影響される。`smoke`／`test:bridge` では検出できないので、実機で1曲変換して確かめる。

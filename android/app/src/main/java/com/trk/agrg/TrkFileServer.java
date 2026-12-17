@@ -58,7 +58,16 @@ public final class TrkFileServer {
             String scheme = fileUri.getScheme();
             long total;
             if ("content".equals(scheme)) {
-                AssetFileDescriptor afd = TrkFilesPlugin.openAsset(fileUri);
+                AssetFileDescriptor afd;
+                try {
+                    afd = TrkFilesPlugin.openAssetOrThrow(fileUri);
+                } catch (SecurityException se) {
+                    /* 2026-12-17：許可が無い（共有をやめた・別のフォルダを選び直した等）。404 だと WebView は
+                       「形式に対応していない」（MEDIA_ERR_SRC_NOT_SUPPORTED）と同じに見え、変換へ回ってしまう。 */
+                    return errorResponse(403, "no permission for content uri: " + target + " (" + se.getMessage() + ")");
+                } catch (java.io.FileNotFoundException fe) {
+                    return errorResponse(404, "cannot open content uri: " + target + " (" + fe.getMessage() + ")");
+                }
                 if (afd == null) return errorResponse(404, "cannot open content uri: " + target);
                 raw = afd.createInputStream();
                 total = afd.getLength(); // -1 = 不明（Range なしで全文）
@@ -171,7 +180,7 @@ public final class TrkFileServer {
     private static WebResourceResponse errorResponse(int status, String detail) {
         Map<String, String> headers = baseHeaders();
         headers.put("Content-Length", "0");
-        String reason = status == 404 ? "Not Found" : "Error";
+        String reason = status == 404 ? "Not Found" : status == 403 ? "Forbidden" : "Error";
         Logger.warn("TrkFileServer: " + status + " (" + detail + ")");
         return new WebResourceResponse("text/plain", "UTF-8", status, reason, headers,
             new ByteArrayInputStream(new byte[0]));
